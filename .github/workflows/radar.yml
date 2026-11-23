@@ -29,7 +29,8 @@ jobs:
 
       - name: Ejecutar radar
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TOKEN_STOCKS: ${{ secrets.TELEGRAM_TOKEN_STOCKS }}
+          TELEGRAM_TOKEN_CRYPTO: ${{ secrets.TELEGRAM_TOKEN_CRYPTO }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
           ALERT_THRESHOLD: ${{ vars.ALERT_THRESHOLD || '65' }}
