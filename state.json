@@ -1,11 +1,11 @@
 {
  "fail_streak": 0,
  "last_digest": "2026-11-23-09",
- "runs": 14,
+ "runs": 15,
  "tickers": {
   "crypto:BTC": {
-   "last_mentions": 87,
-   "last_ts": 1795463713
+   "last_mentions": 88,
+   "last_ts": 1795466577
   },
   "crypto:CAD": {
    "last_mentions": 15,
@@ -13,111 +13,123 @@
   },
   "crypto:ETH": {
    "last_mentions": 15,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:AGI": {
-   "last_mentions": 22,
-   "last_ts": 1795463713
+   "last_mentions": 24,
+   "last_ts": 1795466577
   },
   "stock:ALL": {
-   "last_mentions": 40,
-   "last_ts": 1795463713
+   "last_mentions": 41,
+   "last_ts": 1795466577
   },
   "stock:AM": {
-   "last_mentions": 60,
-   "last_ts": 1795463713
+   "last_mentions": 61,
+   "last_ts": 1795466577
   },
   "stock:AMD": {
-   "last_mentions": 109,
-   "last_ts": 1795463713
+   "last_mentions": 113,
+   "last_ts": 1795466577
   },
   "stock:APLD": {
    "last_alert": 1795449313,
    "last_alert_score": 65,
    "last_mentions": 16,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:ASTS": {
    "last_mentions": 19,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:AVGO": {
    "last_mentions": 23,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:CIA": {
-   "last_mentions": 40,
-   "last_ts": 1795463713
+   "last_mentions": 44,
+   "last_ts": 1795466577
   },
   "stock:CRWD": {
    "last_alert": 1795456285,
    "last_alert_score": 84,
-   "last_mentions": 31,
-   "last_ts": 1795463713
+   "last_mentions": 33,
+   "last_ts": 1795466577
   },
   "stock:CRWV": {
    "last_mentions": 17,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
+  },
+  "stock:DELL": {
+   "last_alert": 1795466577,
+   "last_alert_score": 87,
+   "last_mentions": 15,
+   "last_ts": 1795466577
   },
   "stock:DJT": {
-   "last_mentions": 41,
-   "last_ts": 1795463713
+   "last_mentions": 45,
+   "last_ts": 1795466577
   },
   "stock:DTE": {
-   "last_mentions": 78,
-   "last_ts": 1795463713
+   "last_mentions": 76,
+   "last_ts": 1795466577
   },
   "stock:ES": {
    "last_mentions": 19,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:ET": {
    "last_mentions": 58,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:FOR": {
-   "last_mentions": 19,
-   "last_ts": 1795463713
+   "last_mentions": 20,
+   "last_ts": 1795466577
   },
   "stock:GME": {
    "last_mentions": 26,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:GOAT": {
-   "last_mentions": 21,
-   "last_ts": 1795463713
+   "last_mentions": 23,
+   "last_ts": 1795466577
   },
   "stock:GOOG": {
    "last_mentions": 42,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:GOOGL": {
-   "last_mentions": 33,
-   "last_ts": 1795463713
+   "last_mentions": 36,
+   "last_ts": 1795466577
+  },
+  "stock:HPE": {
+   "last_alert": 1795466577,
+   "last_alert_score": 90,
+   "last_mentions": 15,
+   "last_ts": 1795466577
   },
   "stock:HR": {
-   "last_mentions": 76,
-   "last_ts": 1795463713
+   "last_mentions": 95,
+   "last_ts": 1795466577
   },
   "stock:INTC": {
-   "last_mentions": 17,
-   "last_ts": 1795463713
+   "last_mentions": 18,
+   "last_ts": 1795466577
   },
   "stock:IP": {
    "last_mentions": 18,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:IQ": {
    "last_mentions": 27,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:IREN": {
-   "last_mentions": 16,
-   "last_ts": 1795463713
+   "last_mentions": 17,
+   "last_ts": 1795466577
   },
   "stock:IT": {
    "last_mentions": 45,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:JUST": {
    "last_mentions": 16,
@@ -125,11 +137,11 @@
   },
   "stock:LINK": {
    "last_mentions": 19,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:MAGA": {
-   "last_mentions": 35,
-   "last_ts": 1795463713
+   "last_mentions": 37,
+   "last_ts": 1795466577
   },
   "stock:META": {
    "last_mentions": 15,
@@ -140,106 +152,114 @@
    "last_ts": 1795436734
   },
   "stock:MU": {
-   "last_mentions": 80,
-   "last_ts": 1795463713
+   "last_mentions": 82,
+   "last_ts": 1795466577
   },
   "stock:NBIS": {
    "last_mentions": 40,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:NOW": {
-   "last_mentions": 16,
-   "last_ts": 1795463713
+   "last_mentions": 17,
+   "last_ts": 1795466577
   },
   "stock:NVDA": {
    "last_alert": 1795456285,
    "last_alert_score": 65,
-   "last_mentions": 1495,
-   "last_ts": 1795463713
+   "last_mentions": 1573,
+   "last_ts": 1795466577
   },
   "stock:NYT": {
-   "last_mentions": 110,
-   "last_ts": 1795463713
+   "last_mentions": 116,
+   "last_ts": 1795466577
   },
   "stock:ON": {
    "last_mentions": 21,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
+  },
+  "stock:OPEN": {
+   "last_mentions": 15,
+   "last_ts": 1795466577
   },
   "stock:PR": {
-   "last_mentions": 22,
-   "last_ts": 1795463713
+   "last_mentions": 29,
+   "last_ts": 1795466577
   },
   "stock:PS": {
    "last_mentions": 19,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:QQQ": {
-   "last_mentions": 205,
-   "last_ts": 1795463713
+   "last_mentions": 217,
+   "last_ts": 1795466577
   },
   "stock:RDDT": {
-   "last_mentions": 17,
-   "last_ts": 1795463713
+   "last_mentions": 15,
+   "last_ts": 1795466577
   },
   "stock:SMH": {
-   "last_mentions": 21,
-   "last_ts": 1795463713
+   "last_mentions": 20,
+   "last_ts": 1795466577
   },
   "stock:SNDK": {
    "last_mentions": 37,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:SO": {
    "last_mentions": 32,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:SOXL": {
    "last_mentions": 67,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:SOXX": {
    "last_mentions": 16,
    "last_ts": 1795424154
   },
   "stock:SPCX": {
-   "last_mentions": 16,
-   "last_ts": 1795463713
+   "last_mentions": 18,
+   "last_ts": 1795466577
   },
   "stock:SPY": {
-   "last_mentions": 364,
-   "last_ts": 1795463713
+   "last_mentions": 370,
+   "last_ts": 1795466577
   },
   "stock:TQQQ": {
-   "last_mentions": 20,
-   "last_ts": 1795463713
+   "last_mentions": 19,
+   "last_ts": 1795466577
   },
   "stock:TSLA": {
-   "last_mentions": 33,
-   "last_ts": 1795463713
+   "last_mentions": 34,
+   "last_ts": 1795466577
+  },
+  "stock:TTWO": {
+   "last_mentions": 15,
+   "last_ts": 1795466577
   },
   "stock:UNH": {
    "last_mentions": 15,
-   "last_ts": 1795463713
+   "last_ts": 1795466577
   },
   "stock:UP": {
-   "last_mentions": 29,
-   "last_ts": 1795463713
+   "last_mentions": 28,
+   "last_ts": 1795466577
   },
   "stock:VOO": {
-   "last_mentions": 57,
-   "last_ts": 1795463713
+   "last_mentions": 60,
+   "last_ts": 1795466577
   },
   "stock:VT": {
-   "last_mentions": 32,
-   "last_ts": 1795463713
+   "last_mentions": 34,
+   "last_ts": 1795466577
   },
   "stock:VTI": {
-   "last_mentions": 17,
-   "last_ts": 1795463713
+   "last_mentions": 16,
+   "last_ts": 1795466577
   },
   "stock:YOU": {
-   "last_mentions": 38,
-   "last_ts": 1795463713
+   "last_mentions": 39,
+   "last_ts": 1795466577
   }
  }
 }
