@@ -287,22 +287,31 @@ def format_alert(c):
     return "\n".join(L)
 
 
-def format_digest(cands, now):
+def format_digest(cands, now, title=""):
     hora = datetime.fromtimestamp(now, TZ).strftime("%H:%M")
-    L = [f"📋 <b>Resumen del radar — {hora} NY</b>", ""]
+    L = [f"📋 <b>Resumen {title} — {hora} NY</b>", ""]
     for i, c in enumerate(cands, 1):
-        tipo = "📈" if c["market"] == "stock" else "🪙"
-        L.append(f"{i}. {tipo} <b>${html.escape(c['sym'])}</b> — {c['score']} · {c['stage']} · "
+        L.append(f"{i}. <b>${html.escape(c['sym'])}</b> — {c['score']} · {c['stage']} · "
                  f"x{c['ratio']:.1f} menciones · Riesgo {c['risk']}")
-    L += ["", "<i>📈 acción · 🪙 crypto · x = menciones hoy vs ayer</i>"]
+    L += ["", "<i>x = menciones hoy vs ayer</i>"]
     return "\n".join(L)
 
 
-def telegram_notifier():
-    token, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+def telegram_notifiers():
+    """Un bot por mercado: acciones y crypto llegan a chats separados.
+    Si falta el token de un mercado, usa TELEGRAM_TOKEN como respaldo."""
+    chat = os.getenv("TELEGRAM_CHAT_ID")
+    general = os.getenv("TELEGRAM_TOKEN")
+    return {
+        "stock": telegram_notifier(os.getenv("TELEGRAM_TOKEN_STOCKS") or general, chat, "ACCIONES"),
+        "crypto": telegram_notifier(os.getenv("TELEGRAM_TOKEN_CRYPTO") or general, chat, "CRYPTO"),
+    }
+
+
+def telegram_notifier(token, chat, label=""):
     if not token or not chat:
-        log.warning("Falta TELEGRAM_TOKEN o TELEGRAM_CHAT_ID: los mensajes se imprimen en pantalla")
-        return lambda text: print("\n" + text + "\n" + "-" * 50)
+        log.warning("Falta token o TELEGRAM_CHAT_ID (%s): los mensajes se imprimen en pantalla", label)
+        return lambda text: print(f"\n[{label}]\n" + text + "\n" + "-" * 50)
 
     def send(text):
         try:
@@ -358,38 +367,48 @@ def run_once(src, st, notify, now=None):
     # 3) Score
     scored = sorted((score(c) for c in cands), key=lambda c: -c["score"])
 
-    # 4) Mensaje de bienvenida / diagnóstico en la primera ejecución
+    by_market = {mk: [c for c in scored if c["market"] == mk] for mk in ("stock", "crypto")}
+    titles = {"stock": "📈 ACCIONES", "crypto": "🪙 CRYPTO"}
+    diag = html.escape("\n".join(f"• {k}: {v}" for k, v in src.status.items()))
+
+    # 4) Mensaje de bienvenida / diagnóstico en la primera ejecución (a cada bot)
     if st["runs"] == 0:
-        diag = "\n".join(f"• {k}: {v}" for k, v in src.status.items())
-        notify("✅ <b>Radar de Momentum conectado</b>\n\nEstado de las fuentes:\n" + html.escape(diag) +
-               f"\n\nCandidatos analizados: {len(scored)}. Te avisaré cuando algo supere {ALERT_THRESHOLD}/100.")
+        for mk, send in notify.items():
+            send(f"✅ <b>Radar de Momentum {titles[mk]} conectado</b>\n\nEstado de las fuentes:\n{diag}"
+                 f"\n\nCandidatos analizados: {len(by_market[mk])}. "
+                 f"Te avisaré cuando algo supere {ALERT_THRESHOLD}/100.")
 
-    # 5) Alertas
+    # 5) Alertas (cada mercado con su propio límite por pasada)
     sent = 0
-    for c in scored:
-        if c["score"] < ALERT_THRESHOLD or sent >= MAX_ALERTS_PER_RUN:
-            break
-        t = st["tickers"].setdefault(c["key"], {})
-        recent = now - t.get("last_alert", 0) < COOLDOWN_H * 3600
-        if recent and c["score"] < t.get("last_alert_score", 0) + 15:
-            continue
-        notify(format_alert(c))
-        t["last_alert"], t["last_alert_score"] = int(now), c["score"]
-        sent += 1
+    for mk, cands_mk in by_market.items():
+        sent_mk = 0
+        for c in cands_mk:
+            if c["score"] < ALERT_THRESHOLD or sent_mk >= MAX_ALERTS_PER_RUN:
+                break
+            t = st["tickers"].setdefault(c["key"], {})
+            recent = now - t.get("last_alert", 0) < COOLDOWN_H * 3600
+            if recent and c["score"] < t.get("last_alert_score", 0) + 15:
+                continue
+            notify[mk](format_alert(c))
+            t["last_alert"], t["last_alert_score"] = int(now), c["score"]
+            sent_mk += 1
+        sent += sent_mk
 
-    # 6) Resumen programado
+    # 6) Resumen programado (uno por mercado)
     local = datetime.fromtimestamp(now, TZ)
     tag = local.strftime("%Y-%m-%d-%H")
-    if local.hour in DIGEST_HOURS and st["last_digest"] != tag and scored:
-        notify(format_digest(scored[:8], now))
+    if local.hour in DIGEST_HOURS and st["last_digest"] != tag:
+        for mk, cands_mk in by_market.items():
+            if cands_mk:
+                notify[mk](format_digest(cands_mk[:8], now, titles[mk]))
         st["last_digest"] = tag
 
     # 7) Aviso si las fuentes sociales fallan varias veces seguidas
     if not stocks_rows and not crypto_rows:
         st["fail_streak"] = st.get("fail_streak", 0) + 1
         if st["fail_streak"] == 3:
-            notify("⚠️ El radar no ha podido leer ApeWisdom en 3 revisiones seguidas.\n" +
-                   html.escape("\n".join(f"• {k}: {v}" for k, v in src.status.items())))
+            for send in notify.values():
+                send("⚠️ El radar no ha podido leer ApeWisdom en 3 revisiones seguidas.\n" + diag)
     else:
         st["fail_streak"] = 0
 
@@ -450,11 +469,12 @@ def main():
 
     if a.demo:
         st = {"runs": 0, "tickers": {"stock:GME": {"last_mentions": 300}}, "last_digest": ""}
-        printer = lambda t: print("\n" + t + "\n" + "-" * 50)
-        run_once(DemoSources(), st, printer, now=datetime(2026, 11, 23, 9, 5, tzinfo=TZ).timestamp())
+        printers = {mk: (lambda t, mk=mk: print(f"\n[{mk.upper()}]\n" + t + "\n" + "-" * 50))
+                    for mk in ("stock", "crypto")}
+        run_once(DemoSources(), st, printers, now=datetime(2026, 11, 23, 9, 5, tzinfo=TZ).timestamp())
         return
 
-    src, notify = Sources(), telegram_notifier()
+    src, notify = Sources(), telegram_notifiers()
     while True:
         st = load_state()
         src.status = {}
