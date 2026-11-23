@@ -1,0 +1,123 @@
+{
+ "fail_streak": 0,
+ "last_digest": "",
+ "runs": 1,
+ "tickers": {
+  "crypto:BTC": {
+   "last_mentions": 91,
+   "last_ts": 1795411193
+  },
+  "crypto:CAD": {
+   "last_mentions": 16,
+   "last_ts": 1795411193
+  },
+  "stock:AGI": {
+   "last_mentions": 19,
+   "last_ts": 1795411193
+  },
+  "stock:AM": {
+   "last_mentions": 19,
+   "last_ts": 1795411193
+  },
+  "stock:AMD": {
+   "last_mentions": 51,
+   "last_ts": 1795411193
+  },
+  "stock:ASTS": {
+   "last_mentions": 20,
+   "last_ts": 1795411193
+  },
+  "stock:CRWV": {
+   "last_mentions": 18,
+   "last_ts": 1795411193
+  },
+  "stock:DTE": {
+   "last_mentions": 43,
+   "last_ts": 1795411193
+  },
+  "stock:ET": {
+   "last_mentions": 24,
+   "last_ts": 1795411193
+  },
+  "stock:GME": {
+   "last_mentions": 26,
+   "last_ts": 1795411193
+  },
+  "stock:GOOG": {
+   "last_mentions": 33,
+   "last_ts": 1795411193
+  },
+  "stock:GOOGL": {
+   "last_mentions": 15,
+   "last_ts": 1795411193
+  },
+  "stock:IP": {
+   "last_mentions": 15,
+   "last_ts": 1795411193
+  },
+  "stock:IQ": {
+   "last_mentions": 15,
+   "last_ts": 1795411193
+  },
+  "stock:IT": {
+   "last_mentions": 18,
+   "last_ts": 1795411193
+  },
+  "stock:MU": {
+   "last_mentions": 42,
+   "last_ts": 1795411193
+  },
+  "stock:NBIS": {
+   "last_mentions": 23,
+   "last_ts": 1795411193
+  },
+  "stock:NVDA": {
+   "last_mentions": 390,
+   "last_ts": 1795411193
+  },
+  "stock:NYT": {
+   "last_mentions": 38,
+   "last_ts": 1795411193
+  },
+  "stock:QQQ": {
+   "last_mentions": 112,
+   "last_ts": 1795411193
+  },
+  "stock:RDDT": {
+   "last_mentions": 17,
+   "last_ts": 1795411193
+  },
+  "stock:SNDK": {
+   "last_mentions": 31,
+   "last_ts": 1795411193
+  },
+  "stock:SOXL": {
+   "last_mentions": 39,
+   "last_ts": 1795411193
+  },
+  "stock:SOXX": {
+   "last_mentions": 17,
+   "last_ts": 1795411193
+  },
+  "stock:SPY": {
+   "last_mentions": 159,
+   "last_ts": 1795411193
+  },
+  "stock:TQQQ": {
+   "last_mentions": 15,
+   "last_ts": 1795411193
+  },
+  "stock:TSLA": {
+   "last_mentions": 15,
+   "last_ts": 1795411193
+  },
+  "stock:VOO": {
+   "last_mentions": 38,
+   "last_ts": 1795411193
+  },
+  "stock:VT": {
+   "last_mentions": 43,
+   "last_ts": 1795411193
+  }
+ }
+}
