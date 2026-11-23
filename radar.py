@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+RADAR DE MOMENTUM SOCIAL — Fase 1
+=================================
+Detecta acciones y criptos donde la atención de la comunidad se está
+acelerando y lo confirma con datos de mercado. Envía alertas a Telegram.
+
+Fuentes (todas gratis):
+  - ApeWisdom  : menciones en Reddit (WallStreetBets, r/stocks, r/CryptoCurrency...) y 4chan
+  - StockTwits : símbolos en tendencia
+  - CoinGecko  : criptos en tendencia + precio, volumen y capitalización
+  - yfinance   : precio y volumen relativo de acciones
+
+Uso:
+  python radar.py --once     # una pasada (GitHub Actions)
+  python radar.py            # bucle continuo cada INTERVAL_MIN minutos (servidor)
+  python radar.py --demo     # prueba con datos ficticios, imprime en pantalla
+"""
+import argparse
+import html
+import json
+import logging
+import math
+import os
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import requests
+
+log = logging.getLogger("radar")
+
+# ============================ CONFIGURACIÓN ============================
+# Todo se puede cambiar con variables de entorno sin tocar el código.
+ALERT_THRESHOLD = int(os.getenv("ALERT_THRESHOLD", 65))   # score mínimo para alertar
+MIN_MENTIONS = int(os.getenv("MIN_MENTIONS", 15))         # menciones mínimas en 24h
+COOLDOWN_H = float(os.getenv("COOLDOWN_H", 6))            # horas antes de repetir alerta del mismo ticker
+MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 4))
+INTERVAL_MIN = int(os.getenv("INTERVAL_MIN", 30))         # solo para modo bucle
+DIGEST_HOURS = [int(h) for h in os.getenv("DIGEST_HOURS", "9,16").split(",") if h.strip()]
+MAX_STOCK_LOOKUPS = 25                                    # consultas a yfinance por pasada
+STATE_FILE = os.getenv("STATE_FILE", "state.json")
+TZ = ZoneInfo("America/New_York")
+
+UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.1)"}
+
+
+# ============================ FUENTES DE DATOS ============================
+class Sources:
+    def __init__(self):
+        self.s = requests.Session()
+        self.s.headers.update(UA)
+        self.status = {}  # diagnóstico por fuente
+
+    def _get(self, name, url, **kw):
+        try:
+            r = self.s.get(url, timeout=20, **kw)
+            r.raise_for_status()
+            self.status[name] = "OK"
+            return r.json()
+        except Exception as e:
+            self.status[name] = f"ERROR: {type(e).__name__} {str(e)[:80]}"
+            log.warning("%s falló: %s", name, e)
+            return None
+
+    def apewisdom(self, flt):
+        """flt: 'all-stocks' o 'all-crypto'. Devuelve lista de dicts."""
+        data = self._get(f"ApeWisdom {flt}", f"https://apewisdom.io/api/v1.0/filter/{flt}/page/1")
+        return (data or {}).get("results", [])
+
+    def stocktwits_trending(self):
+        data = self._get("StockTwits", "https://api.stocktwits.com/api/2/trending/symbols.json")
+        stocks, cryptos = set(), set()
+        for s in (data or {}).get("symbols", []):
+            sym = str(s.get("symbol", "")).upper()
+            if sym.endswith(".X"):
+                cryptos.add(sym[:-2])
+            elif sym:
+                stocks.add(sym)
+        return stocks, cryptos
+
+    def coingecko(self):
+        base = "https://api.coingecko.com/api/v3"
+        headers = {}
+        if os.getenv("COINGECKO_API_KEY"):
+            headers["x-cg-demo-api-key"] = os.getenv("COINGECKO_API_KEY")
+        markets, trending, ids = {}, set(), []
+
+        data = self._get("CoinGecko trending", f"{base}/search/trending", headers=headers)
+        for c in (data or {}).get("coins", []):
+            item = c.get("item", {})
+            trending.add(str(item.get("symbol", "")).upper())
+            ids.append(item.get("id"))
+
+        params = {"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250,
+                  "page": 1, "price_change_percentage": "1h,24h"}
+
+        def add(rows):
+            for c in rows or []:
+                sym = str(c.get("symbol", "")).upper()
+                if sym in markets:  # símbolo repetido: se queda el de mayor capitalización
+                    continue
+                markets[sym] = {
+                    "name": c.get("name"),
+                    "price": c.get("current_price") or 0,
+                    "mcap": c.get("market_cap") or 0,
+                    "vol": c.get("total_volume") or 0,
+                    "chg24": c.get("price_change_percentage_24h") or 0,
+                    "chg1h": c.get("price_change_percentage_1h_in_currency") or 0,
+                }
+
+        add(self._get("CoinGecko markets", f"{base}/coins/markets", params=params, headers=headers))
+        if ids:
+            add(self._get("CoinGecko markets (trending)", f"{base}/coins/markets",
+                          params={**params, "ids": ",".join(i for i in ids if i)}, headers=headers))
+        return markets, trending
+
+    def stock_metrics(self, sym):
+        try:
+            import yfinance as yf
+            h = yf.Ticker(sym).history(period="1mo", interval="1d", auto_adjust=False)
+            if h is None or len(h) < 6:
+                return None
+            price, prev = float(h["Close"].iloc[-1]), float(h["Close"].iloc[-2])
+            vol_today = float(h["Volume"].iloc[-1])
+            avg = float(h["Volume"].iloc[-21:-1].mean())
+            return {"price": price, "chg": (price / prev - 1) * 100 if prev else 0,
+                    "rvol": vol_today / avg if avg else 0}
+        except Exception as e:
+            log.info("yfinance %s: %s", sym, e)
+            return None
+
+
+# ============================ ESTADO (memoria entre pasadas) ============================
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        st = {}
+    st.setdefault("runs", 0)
+    st.setdefault("tickers", {})   # "stock:GME" -> {last_mentions, last_ts, last_alert, last_alert_score}
+    st.setdefault("last_digest", "")
+    return st
+
+
+def save_state(st):
+    # Limpia tickers sin actividad en 7 días
+    now = time.time()
+    st["tickers"] = {k: v for k, v in st["tickers"].items()
+                     if now - max(v.get("last_ts", 0), v.get("last_alert", 0)) < 7 * 86400}
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=1, sort_keys=True)
+
+
+# ============================ SCORING ============================
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def social_prescore(row):
+    """Puntaje social rápido (0-50) para decidir qué candidatos revisar a fondo."""
+    m = num(row.get("mentions")) or 0
+    m24 = num(row.get("mentions_24h_ago")) or 0
+    ratio = (m + 1) / (m24 + 1)
+    s_acc = min(35.0, 35 * math.log2(ratio) / 3) if ratio > 1 else 0.0   # x8 = máximo
+    rank, rank24 = num(row.get("rank")), num(row.get("rank_24h_ago"))
+    if rank24 is None:
+        s_rank = 15.0 if (rank or 999) <= 50 else 5.0                     # ticker nuevo en el ranking
+    else:
+        s_rank = min(15.0, max(0.0, (rank24 - (rank or rank24)) * 0.5))
+    return s_acc, s_rank, ratio
+
+
+def score(c):
+    flags = []
+    s_acc, s_rank, ratio = social_prescore(c["row"])
+    c["ratio"] = ratio
+
+    # Aceleración intradía (vs la pasada anterior del radar)
+    prev = c.get("prev_mentions")
+    c["delta"] = None
+    if prev:
+        c["delta"] = c["mentions"] - prev
+        if c["delta"] > 0.2 * prev:
+            s_acc = min(35.0, s_acc + 5)
+
+    m = c.get("m")
+    move = 0.0
+    if c["market"] == "stock":
+        s_x = 15 if c["st"] else 0
+        if m:
+            rvol, chg = m["rvol"], m["chg"]
+            s_mkt = (min(20, (rvol - 1) * 10) if rvol > 1 else 0) + (min(15, chg * 1.5) if chg > 0 else 0)
+            move = chg
+            if m["price"] < 1:
+                flags.append("Penny stock (<$1): muy fácil de manipular")
+            if chg > 40:
+                flags.append(f"Ya subió {chg:.0f}% hoy: riesgo de llegar tarde")
+        else:
+            s_mkt = 0
+            flags.append("Sin datos de mercado: confirma precio y volumen tú mismo")
+    else:
+        s_x = (7 if c["st"] else 0) + (8 if c["cgt"] else 0)
+        if m:
+            turnover = m["vol"] / m["mcap"] if m["mcap"] else 0
+            m["turnover"] = turnover
+            s_mkt = min(20, turnover * 50) + (min(15, m["chg1h"] * 3) if m["chg1h"] > 0 else 0)
+            move = m["chg24"]
+            if m["mcap"] and m["mcap"] < 50e6:
+                flags.append("Capitalización < $50M: liquidez baja, riesgo de rug pull")
+            if m["chg24"] > 50:
+                flags.append(f"Ya subió {m['chg24']:.0f}% en 24h: riesgo de llegar tarde")
+        else:
+            s_mkt = 0
+            flags.append("No está en CoinGecko top: token pequeño o nuevo, máximo riesgo")
+
+    # Anti-spam: muchas menciones con pocos votos = posible bots
+    upv = num(c["row"].get("upvotes")) or 0
+    penalty = 0
+    if c["mentions"] >= 30 and upv < c["mentions"] * 0.5:
+        flags.append("Muchas menciones con poca interacción: posible spam/bots")
+        penalty = 10
+
+    # Cada bandera de riesgo resta; llegar tarde resta más (no queremos ser la liquidez de salida)
+    for f in flags:
+        penalty += 15 if "tarde" in f else 8
+    total = int(max(0, min(100, round(s_acc + s_rank + s_x + s_mkt - penalty))))
+    if move < -5:
+        stage = "🔻 Cayendo"
+    elif move < 5:
+        stage = "🟢 Temprano"
+    elif move <= 25:
+        stage = "🟡 En marcha"
+    else:
+        stage = "🔴 Avanzado"
+    risk = "Alto" if (len(flags) >= 2 or move > 40) else ("Medio" if flags else "Normal")
+    c.update(score=total, flags=flags, stage=stage, risk=risk,
+             parts={"social": round(s_acc + s_rank), "cruce": s_x, "mercado": round(s_mkt)})
+    return c
+
+
+# ============================ MENSAJES ============================
+def money(x):
+    if x >= 1e9:
+        return f"${x / 1e9:.1f}B"
+    if x >= 1e6:
+        return f"${x / 1e6:.0f}M"
+    return f"${x:,.0f}"
+
+
+def price_fmt(p):
+    return f"${p:,.2f}" if p >= 1 else "$" + f"{p:.10f}".rstrip("0")
+
+
+def format_alert(c):
+    e = html.escape
+    tipo = "Acción" if c["market"] == "stock" else "Crypto"
+    name = f" — {e(str(c['name']))}" if c.get("name") else ""
+    L = [f"🚨 <b>RADAR · ${e(c['sym'])}</b> ({tipo}){name}",
+         f"<b>Score {c['score']}/100</b> · {c['stage']} · Riesgo: <b>{c['risk']}</b>",
+         ""]
+    m24 = int(num(c["row"].get("mentions_24h_ago")) or 0)
+    line = f"📣 Reddit/4chan: {c['mentions']} menciones 24h (antes {m24}, x{c['ratio']:.1f})"
+    if c.get("delta"):
+        line += f" · {c['delta']:+d} desde la última revisión"
+    L.append(line)
+    cross = [t for t, ok in (("StockTwits trending", c["st"]), ("CoinGecko trending", c.get("cgt"))) if ok]
+    if cross:
+        L.append("🌐 " + " · ".join(cross))
+    m = c.get("m")
+    if m and c["market"] == "stock":
+        L.append(f"📊 {price_fmt(m['price'])} ({m['chg']:+.1f}% hoy) · Volumen relativo {m['rvol']:.1f}x")
+    elif m:
+        L.append(f"📊 {price_fmt(m['price'])} ({m['chg1h']:+.1f}% 1h · {m['chg24']:+.1f}% 24h) · "
+                 f"MCap {money(m['mcap'])} · Vol/MCap {m.get('turnover', 0):.0%}")
+    for f in c["flags"]:
+        L.append(f"⚠️ {e(f)}")
+    p = c["parts"]
+    L.append(f"🔎 Desglose: social {p['social']}/50 · cruce {p['cruce']}/15 · mercado {p['mercado']}/35")
+    L.append("")
+    L.append("<i>Señal automática, no es consejo financiero. Confirma en el gráfico antes de entrar.</i>")
+    return "\n".join(L)
+
+
+def format_digest(cands, now):
+    hora = datetime.fromtimestamp(now, TZ).strftime("%H:%M")
+    L = [f"📋 <b>Resumen del radar — {hora} NY</b>", ""]
+    for i, c in enumerate(cands, 1):
+        tipo = "📈" if c["market"] == "stock" else "🪙"
+        L.append(f"{i}. {tipo} <b>${html.escape(c['sym'])}</b> — {c['score']} · {c['stage']} · "
+                 f"x{c['ratio']:.1f} menciones · Riesgo {c['risk']}")
+    L += ["", "<i>📈 acción · 🪙 crypto · x = menciones hoy vs ayer</i>"]
+    return "\n".join(L)
+
+
+def telegram_notifier():
+    token, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        log.warning("Falta TELEGRAM_TOKEN o TELEGRAM_CHAT_ID: los mensajes se imprimen en pantalla")
+        return lambda text: print("\n" + text + "\n" + "-" * 50)
+
+    def send(text):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                              json={"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                    "disable_web_page_preview": True}, timeout=15)
+            if not r.ok:
+                log.error("Telegram: %s", r.text[:200])
+        except Exception as ex:
+            log.error("Telegram: %s", ex)
+    return send
+
+
+# ============================ PROCESO PRINCIPAL ============================
+def run_once(src, st, notify, now=None):
+    now = now or time.time()
+    stocks_rows = src.apewisdom("all-stocks")
+    crypto_rows = src.apewisdom("all-crypto")
+    st_stocks, st_cryptos = src.stocktwits_trending()
+    cg_markets, cg_trending = src.coingecko()
+
+    # 1) Candidatos con suficiente actividad social
+    cands = []
+    for market, rows in (("stock", stocks_rows), ("crypto", crypto_rows)):
+        for row in rows:
+            sym = str(row.get("ticker", "")).upper().replace(".X", "")
+            mentions = int(num(row.get("mentions")) or 0)
+            if not sym or mentions < MIN_MENTIONS:
+                continue
+            key = f"{market}:{sym}"
+            prev = st["tickers"].get(key, {})
+            s_acc, s_rank, _ = social_prescore(row)
+            cands.append({
+                "key": key, "sym": sym, "market": market, "row": row, "mentions": mentions,
+                "name": row.get("name"), "prev_mentions": prev.get("last_mentions"),
+                "st": sym in (st_stocks if market == "stock" else st_cryptos),
+                "cgt": market == "crypto" and sym in cg_trending,
+                "pre": s_acc + s_rank,
+            })
+
+    # 2) Datos de mercado (yfinance solo para las acciones más prometedoras)
+    stock_c = sorted([c for c in cands if c["market"] == "stock"], key=lambda c: -c["pre"])
+    for c in stock_c[:MAX_STOCK_LOOKUPS]:
+        c["m"] = src.stock_metrics(c["sym"])
+    for c in stock_c[MAX_STOCK_LOOKUPS:]:
+        c["m"] = None
+    for c in cands:
+        if c["market"] == "crypto":
+            c["m"] = cg_markets.get(c["sym"])
+            if c["m"] and not c.get("name"):
+                c["name"] = c["m"]["name"]
+
+    # 3) Score
+    scored = sorted((score(c) for c in cands), key=lambda c: -c["score"])
+
+    # 4) Mensaje de bienvenida / diagnóstico en la primera ejecución
+    if st["runs"] == 0:
+        diag = "\n".join(f"• {k}: {v}" for k, v in src.status.items())
+        notify("✅ <b>Radar de Momentum conectado</b>\n\nEstado de las fuentes:\n" + html.escape(diag) +
+               f"\n\nCandidatos analizados: {len(scored)}. Te avisaré cuando algo supere {ALERT_THRESHOLD}/100.")
+
+    # 5) Alertas
+    sent = 0
+    for c in scored:
+        if c["score"] < ALERT_THRESHOLD or sent >= MAX_ALERTS_PER_RUN:
+            break
+        t = st["tickers"].setdefault(c["key"], {})
+        recent = now - t.get("last_alert", 0) < COOLDOWN_H * 3600
+        if recent and c["score"] < t.get("last_alert_score", 0) + 15:
+            continue
+        notify(format_alert(c))
+        t["last_alert"], t["last_alert_score"] = int(now), c["score"]
+        sent += 1
+
+    # 6) Resumen programado
+    local = datetime.fromtimestamp(now, TZ)
+    tag = local.strftime("%Y-%m-%d-%H")
+    if local.hour in DIGEST_HOURS and st["last_digest"] != tag and scored:
+        notify(format_digest(scored[:8], now))
+        st["last_digest"] = tag
+
+    # 7) Aviso si las fuentes sociales fallan varias veces seguidas
+    if not stocks_rows and not crypto_rows:
+        st["fail_streak"] = st.get("fail_streak", 0) + 1
+        if st["fail_streak"] == 3:
+            notify("⚠️ El radar no ha podido leer ApeWisdom en 3 revisiones seguidas.\n" +
+                   html.escape("\n".join(f"• {k}: {v}" for k, v in src.status.items())))
+    else:
+        st["fail_streak"] = 0
+
+    # 8) Actualizar memoria
+    for c in scored:
+        t = st["tickers"].setdefault(c["key"], {})
+        t["last_mentions"], t["last_ts"] = c["mentions"], int(now)
+    st["runs"] += 1
+    log.info("Pasada OK: %d candidatos, %d alertas, fuentes=%s", len(scored), sent, src.status)
+    return scored
+
+
+# ============================ MODO DEMO ============================
+class DemoSources(Sources):
+    """Datos ficticios para probar la lógica sin internet."""
+    def apewisdom(self, flt):
+        self.status[f"ApeWisdom {flt}"] = "DEMO"
+        if flt == "all-stocks":
+            return [
+                {"rank": 3, "ticker": "GME", "name": "GameStop", "mentions": 420, "upvotes": 5100,
+                 "rank_24h_ago": 21, "mentions_24h_ago": 60},
+                {"rank": 1, "ticker": "NVDA", "name": "NVIDIA", "mentions": 600, "upvotes": 4000,
+                 "rank_24h_ago": 1, "mentions_24h_ago": 580},
+                {"rank": 9, "ticker": "ZZPN", "name": "Penny Corp", "mentions": 140, "upvotes": 30,
+                 "rank_24h_ago": None, "mentions_24h_ago": None},
+            ]
+        return [
+            {"rank": 4, "ticker": "PEPE", "name": "Pepe", "mentions": 210, "upvotes": 1800,
+             "rank_24h_ago": 15, "mentions_24h_ago": 40},
+            {"rank": 1, "ticker": "BTC", "name": "Bitcoin", "mentions": 900, "upvotes": 7000,
+             "rank_24h_ago": 1, "mentions_24h_ago": 950},
+        ]
+
+    def stocktwits_trending(self):
+        self.status["StockTwits"] = "DEMO"
+        return {"GME", "ZZPN"}, {"PEPE"}
+
+    def coingecko(self):
+        self.status["CoinGecko"] = "DEMO"
+        return ({"BTC": {"name": "Bitcoin", "price": 97000, "mcap": 1.9e12, "vol": 3e10, "chg24": -1.2, "chg1h": 0.1},
+                 "PEPE": {"name": "Pepe", "price": 0.0000123, "mcap": 5.2e9, "vol": 2.1e9, "chg24": 12.5, "chg1h": 2.4}},
+                {"PEPE"})
+
+    def stock_metrics(self, sym):
+        return {"GME": {"price": 24.10, "chg": 3.8, "rvol": 3.1},
+                "NVDA": {"price": 180.0, "chg": 0.4, "rvol": 0.9},
+                "ZZPN": {"price": 0.42, "chg": 85.0, "rvol": 12.0}}.get(sym)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Radar de Momentum Social")
+    ap.add_argument("--once", action="store_true", help="una sola pasada")
+    ap.add_argument("--demo", action="store_true", help="datos ficticios, sin enviar nada")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO if a.verbose or not a.demo else logging.WARNING,
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+    if a.demo:
+        st = {"runs": 0, "tickers": {"stock:GME": {"last_mentions": 300}}, "last_digest": ""}
+        printer = lambda t: print("\n" + t + "\n" + "-" * 50)
+        run_once(DemoSources(), st, printer, now=datetime(2026, 11, 23, 9, 5, tzinfo=TZ).timestamp())
+        return
+
+    src, notify = Sources(), telegram_notifier()
+    while True:
+        st = load_state()
+        src.status = {}
+        try:
+            run_once(src, st, notify)
+        except Exception:
+            log.exception("Error en la pasada")
+        save_state(st)
+        if a.once:
+            break
+        time.sleep(INTERVAL_MIN * 60)
+
+
+if __name__ == "__main__":
+    main()
