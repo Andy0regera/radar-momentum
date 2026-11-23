@@ -1,0 +1,45 @@
+name: Radar de Momentum
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # cada 30 minutos (hora UTC)
+  workflow_dispatch:          # botón "Run workflow" para probarlo a mano
+
+permissions:
+  contents: write             # para guardar state.json (la memoria del radar)
+
+concurrency:
+  group: radar
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+
+      - name: Ejecutar radar
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
+          ALERT_THRESHOLD: ${{ vars.ALERT_THRESHOLD || '65' }}
+          MIN_MENTIONS: ${{ vars.MIN_MENTIONS || '15' }}
+        run: python radar.py --once
+
+      - name: Guardar memoria del radar
+        run: |
+          git config user.name "radar-bot"
+          git config user.email "radar-bot@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || git commit -m "estado del radar [skip ci]"
+          git push
