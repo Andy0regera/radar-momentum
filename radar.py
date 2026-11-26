@@ -51,7 +51,7 @@ JEPQ UVXY VXX GLD SLV ARKK XLF XLE XLK XBI KRE SPXL SPXS SPXU UPRO TNA TZA LABU 
 BITO IBIT FBTC VUG VGT BND HYG USO EEM EFA""".split())
 # Stablecoins: no se mueven por hype
 STABLES = set("USDT USDC DAI FDUSD USDE TUSD PYUSD USDS BUSD".split())
-COOLDOWN_H = float(os.getenv("COOLDOWN_H", 6))            # horas antes de repetir alerta del mismo ticker
+COOLDOWN_H = float(os.getenv("COOLDOWN_H", 24))           # horas antes de repetir alerta del mismo ticker
 MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 4))
 INTERVAL_MIN = int(os.getenv("INTERVAL_MIN", 30))         # solo para modo bucle
 DIGEST_HOURS = [int(h) for h in os.getenv("DIGEST_HOURS", "9,16").split(",") if h.strip()]
@@ -215,7 +215,7 @@ def score(c):
             move = chg
             if m["price"] < 1:
                 flags.append("Penny stock (<$1): muy fácil de manipular")
-            if chg > 40:
+            if chg > 15:
                 flags.append(f"Ya subió {chg:.0f}% hoy: riesgo de llegar tarde")
         else:
             s_mkt = 0
@@ -229,7 +229,7 @@ def score(c):
             move = m["chg24"]
             if m["mcap"] and m["mcap"] < 50e6:
                 flags.append("Capitalización < $50M: liquidez baja, riesgo de rug pull")
-            if m["chg24"] > 50:
+            if m["chg24"] > 30:
                 flags.append(f"Ya subió {m['chg24']:.0f}% en 24h: riesgo de llegar tarde")
         else:
             s_mkt = 0
@@ -429,9 +429,13 @@ def run_once(src, st, notify, now=None):
             if c["score"] < ALERT_THRESHOLD or sent_mk >= MAX_ALERTS_PER_RUN:
                 break
             t = st["tickers"].setdefault(c["key"], {})
+            if c["stage"].endswith("Cayendo"):
+                continue   # radar de compra: lo que va cayendo solo aparece en el resumen
             recent = now - t.get("last_alert", 0) < COOLDOWN_H * 3600
             if recent and c["score"] < t.get("last_alert_score", 0) + 15:
                 continue
+            if recent and c["score"] >= 100 and t.get("last_alert_score", 0) >= 85:
+                continue   # ya avisado en lo más alto: no repetir
             notify[mk](format_alert(c))
             t["last_alert"], t["last_alert_score"] = int(now), c["score"]
             sent_mk += 1
