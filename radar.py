@@ -34,7 +34,23 @@ log = logging.getLogger("radar")
 # ============================ CONFIGURACIÓN ============================
 # Todo se puede cambiar con variables de entorno sin tocar el código.
 ALERT_THRESHOLD = int(os.getenv("ALERT_THRESHOLD", 65))   # score mínimo para alertar
-MIN_MENTIONS = int(os.getenv("MIN_MENTIONS", 15))         # menciones mínimas en 24h
+MIN_MENTIONS = int(os.getenv("MIN_MENTIONS", 15))         # menciones mínimas en 24h (acciones)
+MIN_MENTIONS_CRYPTO = int(os.getenv("MIN_MENTIONS_CRYPTO", 5))  # crypto tiene menos volumen en Reddit
+DAMPING = 10   # amortigua el "x veces" cuando hay pocas menciones (2→17 ya no cuenta como x8)
+
+# Jerga y palabras que nunca son tickers reales en este contexto
+BLOCKED = set("""DD DTE YOLO CEO CFO USA IPO EPS ATH ATL FOMO FUD GDP CPI PPI FED FOMC SEC FDA IRS
+IMO LOL WSB OTM ITM ATM EOD TLDR NFA HODL MOON APE APES RIP DCA ROI PNL USD EUR CAD GBP JPY AUD
+AI EV BIG CAN ARE ANY NEW ONE TWO SEE GO OR BE CASH PLAY RUN REAL BEST GOOD NICE KEY BRO""".split())
+# Palabras que SÍ son tickers reales, pero solo se aceptan si StockTwits confirma que están en tendencia
+AMBIGUOUS = set("""ON NOW OPEN IT ALL ET SO AM HE HR IP PR PS CD ES EU UP LOT JUST FOR YOU OG GOAT
+LINK MAGA CIA FAST LOVE WELL""".split())
+# ETFs e índices: no son jugadas de momentum social
+ETFS = set("""SPY QQQ QQQM VOO VTI VT IWM DIA SPLG TQQQ SQQQ SOXL SOXS SOXX SMH TLT SGOV SCHD JEPI
+JEPQ UVXY VXX GLD SLV ARKK XLF XLE XLK XBI KRE SPXL SPXS SPXU UPRO TNA TZA LABU LABD NVDL TSLL
+BITO IBIT FBTC VUG VGT BND HYG USO EEM EFA""".split())
+# Stablecoins: no se mueven por hype
+STABLES = set("USDT USDC DAI FDUSD USDE TUSD PYUSD USDS BUSD".split())
 COOLDOWN_H = float(os.getenv("COOLDOWN_H", 6))            # horas antes de repetir alerta del mismo ticker
 MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 4))
 INTERVAL_MIN = int(os.getenv("INTERVAL_MIN", 30))         # solo para modo bucle
@@ -85,12 +101,12 @@ class Sources:
         headers = {}
         if os.getenv("COINGECKO_API_KEY"):
             headers["x-cg-demo-api-key"] = os.getenv("COINGECKO_API_KEY")
-        markets, trending, ids = {}, set(), []
+        markets, trending, ids = {}, [], []   # trending en orden (1 = más buscada)
 
         data = self._get("CoinGecko trending", f"{base}/search/trending", headers=headers)
         for c in (data or {}).get("coins", []):
             item = c.get("item", {})
-            trending.add(str(item.get("symbol", "")).upper())
+            trending.append(str(item.get("symbol", "")).upper())
             ids.append(item.get("id"))
 
         params = {"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250,
@@ -166,7 +182,7 @@ def social_prescore(row):
     """Puntaje social rápido (0-50) para decidir qué candidatos revisar a fondo."""
     m = num(row.get("mentions")) or 0
     m24 = num(row.get("mentions_24h_ago")) or 0
-    ratio = (m + 1) / (m24 + 1)
+    ratio = (m + DAMPING) / (m24 + DAMPING)
     s_acc = min(35.0, 35 * math.log2(ratio) / 3) if ratio > 1 else 0.0   # x8 = máximo
     rank, rank24 = num(row.get("rank")), num(row.get("rank_24h_ago"))
     if rank24 is None:
@@ -265,7 +281,10 @@ def format_alert(c):
          f"<b>Score {c['score']}/100</b> · {c['stage']} · Riesgo: <b>{c['risk']}</b>",
          ""]
     m24 = int(num(c["row"].get("mentions_24h_ago")) or 0)
-    line = f"📣 Reddit/4chan: {c['mentions']} menciones 24h (antes {m24}, x{c['ratio']:.1f})"
+    if c["row"].get("source") == "cg_trending":
+        line = f"🔥 #{c['row']['rank']} en búsquedas de CoinGecko · todavía sin conversación en Reddit"
+    else:
+        line = f"📣 Reddit/4chan: {c['mentions']} menciones 24h (antes {m24}, x{c['ratio']:.1f})"
     if c.get("delta"):
         line += f" · {c['delta']:+d} desde la última revisión"
     L.append(line)
@@ -291,8 +310,10 @@ def format_digest(cands, now, title=""):
     hora = datetime.fromtimestamp(now, TZ).strftime("%H:%M")
     L = [f"📋 <b>Resumen {title} — {hora} NY</b>", ""]
     for i, c in enumerate(cands, 1):
+        social = ("🔥 trending CoinGecko" if c["row"].get("source") == "cg_trending"
+                  else f"x{c['ratio']:.1f} menciones")
         L.append(f"{i}. <b>${html.escape(c['sym'])}</b> — {c['score']} · {c['stage']} · "
-                 f"x{c['ratio']:.1f} menciones · Riesgo {c['risk']}")
+                 f"{social} · Riesgo {c['risk']}")
     L += ["", "<i>x = menciones hoy vs ayer</i>"]
     return "\n".join(L)
 
@@ -339,7 +360,15 @@ def run_once(src, st, notify, now=None):
         for row in rows:
             sym = str(row.get("ticker", "")).upper().replace(".X", "")
             mentions = int(num(row.get("mentions")) or 0)
-            if not sym or mentions < MIN_MENTIONS:
+            min_m = MIN_MENTIONS if market == "stock" else MIN_MENTIONS_CRYPTO
+            if not sym or mentions < min_m or sym in BLOCKED:
+                continue
+            if market == "stock":
+                if sym in ETFS:
+                    continue
+                if sym in AMBIGUOUS and sym not in st_stocks:
+                    continue   # palabra común: solo vale si StockTwits confirma
+            elif sym in STABLES:
                 continue
             key = f"{market}:{sym}"
             prev = st["tickers"].get(key, {})
@@ -351,6 +380,20 @@ def run_once(src, st, notify, now=None):
                 "cgt": market == "crypto" and sym in cg_trending,
                 "pre": s_acc + s_rank,
             })
+
+    # 1b) Crypto en tendencia de CoinGecko que aún no se comenta en Reddit (posible hype temprano)
+    seen_crypto = {c["sym"] for c in cands if c["market"] == "crypto"}
+    for pos, sym in enumerate(cg_trending, 1):
+        if not sym or sym in seen_crypto or sym in STABLES or sym in BLOCKED:
+            continue
+        key = f"crypto:{sym}"
+        row = {"ticker": sym, "mentions": 0, "mentions_24h_ago": 0, "upvotes": 0,
+               "rank": pos, "rank_24h_ago": None, "source": "cg_trending"}
+        cands.append({
+            "key": key, "sym": sym, "market": "crypto", "row": row, "mentions": 0,
+            "name": None, "prev_mentions": None, "st": sym in st_cryptos, "cgt": True, "pre": 15,
+        })
+        seen_crypto.add(sym)
 
     # 2) Datos de mercado (yfinance solo para las acciones más prometedoras)
     stock_c = sorted([c for c in cands if c["market"] == "stock"], key=lambda c: -c["pre"])
@@ -434,6 +477,14 @@ class DemoSources(Sources):
                  "rank_24h_ago": 1, "mentions_24h_ago": 580},
                 {"rank": 9, "ticker": "ZZPN", "name": "Penny Corp", "mentions": 140, "upvotes": 30,
                  "rank_24h_ago": None, "mentions_24h_ago": None},
+                {"rank": 40, "ticker": "ZS", "name": "Zscaler", "mentions": 17, "upvotes": 90,
+                 "rank_24h_ago": 120, "mentions_24h_ago": 2},
+                {"rank": 12, "ticker": "ON", "name": "ON Semi", "mentions": 40, "upvotes": 100,
+                 "rank_24h_ago": 60, "mentions_24h_ago": 3},
+                {"rank": 5, "ticker": "DTE", "name": "DTE Energy", "mentions": 60, "upvotes": 300,
+                 "rank_24h_ago": 30, "mentions_24h_ago": 10},
+                {"rank": 2, "ticker": "SPY", "name": "S&P 500 ETF", "mentions": 300, "upvotes": 2000,
+                 "rank_24h_ago": 9, "mentions_24h_ago": 50},
             ]
         return [
             {"rank": 4, "ticker": "PEPE", "name": "Pepe", "mentions": 210, "upvotes": 1800,
@@ -444,18 +495,22 @@ class DemoSources(Sources):
 
     def stocktwits_trending(self):
         self.status["StockTwits"] = "DEMO"
-        return {"GME", "ZZPN"}, {"PEPE"}
+        return {"GME", "ZZPN"}, {"PEPE", "NEWC"}
 
     def coingecko(self):
         self.status["CoinGecko"] = "DEMO"
-        return ({"BTC": {"name": "Bitcoin", "price": 97000, "mcap": 1.9e12, "vol": 3e10, "chg24": -1.2, "chg1h": 0.1},
+        return ({"NEWC": {"name": "New Coin", "price": 0.042, "mcap": 3.1e8, "vol": 2.4e8, "chg24": 9.0, "chg1h": 4.5},
+                 "BTC": {"name": "Bitcoin", "price": 97000, "mcap": 1.9e12, "vol": 3e10, "chg24": -1.2, "chg1h": 0.1},
                  "PEPE": {"name": "Pepe", "price": 0.0000123, "mcap": 5.2e9, "vol": 2.1e9, "chg24": 12.5, "chg1h": 2.4}},
-                {"PEPE"})
+                ["PEPE", "NEWC", "USDT"])
+        # NEWC: moneda en tendencia sin menciones en Reddit (se añade abajo al dict)
 
     def stock_metrics(self, sym):
         return {"GME": {"price": 24.10, "chg": 3.8, "rvol": 3.1},
                 "NVDA": {"price": 180.0, "chg": 0.4, "rvol": 0.9},
-                "ZZPN": {"price": 0.42, "chg": 85.0, "rvol": 12.0}}.get(sym)
+                "ZZPN": {"price": 0.42, "chg": 85.0, "rvol": 12.0},
+                "ZS": {"price": 250.0, "chg": 3.0, "rvol": 2.5},
+                "ON": {"price": 55.0, "chg": 2.0, "rvol": 1.8}}.get(sym)
 
 
 def main():
