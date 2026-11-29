@@ -1,7 +1,7 @@
 {
  "fail_streak": 0,
  "last_digest": "2026-11-28-16",
- "runs": 132,
+ "runs": 133,
  "tickers": {
   "crypto:AAVE": {
    "last_mentions": 0,
@@ -29,7 +29,7 @@
   },
   "crypto:ARB": {
    "last_mentions": 0,
-   "last_ts": 1795740954
+   "last_ts": 1795939722
   },
   "crypto:ARIA": {
    "last_mentions": 0,
@@ -56,8 +56,8 @@
    "last_ts": 1795840080
   },
   "crypto:BTC": {
-   "last_mentions": 128,
-   "last_ts": 1795935197
+   "last_mentions": 130,
+   "last_ts": 1795939722
   },
   "crypto:BTW": {
    "last_mentions": 0,
@@ -112,8 +112,8 @@
    "last_ts": 1795819591
   },
   "crypto:ETH": {
-   "last_mentions": 39,
-   "last_ts": 1795935197
+   "last_mentions": 40,
+   "last_ts": 1795939722
   },
   "crypto:ETHFI": {
    "last_mentions": 0,
@@ -125,7 +125,7 @@
   },
   "crypto:FET": {
    "last_mentions": 0,
-   "last_ts": 1795901755
+   "last_ts": 1795939722
   },
   "crypto:FOCO": {
    "last_mentions": 0,
@@ -177,7 +177,7 @@
   },
   "crypto:LIT": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:LUNC": {
    "last_mentions": 0,
@@ -209,7 +209,7 @@
   },
   "crypto:NEAR": {
    "last_mentions": 0,
-   "last_ts": 1795926616
+   "last_ts": 1795939722
   },
   "crypto:NPS": {
    "last_mentions": 0,
@@ -225,7 +225,7 @@
   },
   "crypto:OP": {
    "last_mentions": 0,
-   "last_ts": 1795922360
+   "last_ts": 1795939722
   },
   "crypto:ORBIO": {
    "last_mentions": 0,
@@ -237,7 +237,7 @@
   },
   "crypto:PEARL": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:PEJAK": {
    "last_mentions": 0,
@@ -249,11 +249,11 @@
   },
   "crypto:PENGU": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:PEPE": {
    "last_mentions": 0,
-   "last_ts": 1795876797
+   "last_ts": 1795939722
   },
   "crypto:PI": {
    "last_mentions": 0,
@@ -277,7 +277,7 @@
   },
   "crypto:PUMP": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:PUMPCHAN": {
    "last_mentions": 0,
@@ -285,7 +285,7 @@
   },
   "crypto:QNT": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:RENDER": {
    "last_mentions": 0,
@@ -333,7 +333,7 @@
   },
   "crypto:TRUMP": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:TRX": {
    "last_mentions": 0,
@@ -345,7 +345,7 @@
   },
   "crypto:USD1": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:VAR": {
    "last_mentions": 0,
@@ -361,7 +361,7 @@
   },
   "crypto:WLFI": {
    "last_mentions": 0,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "crypto:XLM": {
    "last_mentions": 0,
@@ -373,7 +373,7 @@
   },
   "crypto:XRP": {
    "last_mentions": 0,
-   "last_ts": 1795917758
+   "last_ts": 1795939722
   },
   "crypto:XTZ": {
    "last_mentions": 0,
@@ -401,7 +401,7 @@
   },
   "stock:AGI": {
    "last_mentions": 15,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "stock:ALL": {
    "last_mentions": 16,
@@ -418,8 +418,8 @@
    "last_ts": 1795643359
   },
   "stock:AMD": {
-   "last_mentions": 25,
-   "last_ts": 1795935197
+   "last_mentions": 18,
+   "last_ts": 1795939722
   },
   "stock:AMZN": {
    "last_mentions": 19,
@@ -534,8 +534,8 @@
    "last_ts": 1795617602
   },
   "stock:IBKR": {
-   "last_mentions": 15,
-   "last_ts": 1795926616
+   "last_mentions": 16,
+   "last_ts": 1795939722
   },
   "stock:INTC": {
    "last_mentions": 15,
@@ -595,11 +595,11 @@
   },
   "stock:MU": {
    "last_mentions": 16,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "stock:NBIS": {
    "last_mentions": 18,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "stock:NOW": {
    "last_mentions": 21,
@@ -607,13 +607,13 @@
   },
   "stock:NP": {
    "last_mentions": 18,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "stock:NVDA": {
    "last_alert": 1795517346,
    "last_alert_score": 72,
-   "last_mentions": 56,
-   "last_ts": 1795935197
+   "last_mentions": 54,
+   "last_ts": 1795939722
   },
   "stock:NYT": {
    "last_mentions": 15,
@@ -677,7 +677,7 @@
   },
   "stock:SNDK": {
    "last_mentions": 16,
-   "last_ts": 1795935197
+   "last_ts": 1795939722
   },
   "stock:SO": {
    "last_mentions": 15,
