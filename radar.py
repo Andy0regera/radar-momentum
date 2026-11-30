@@ -33,7 +33,8 @@ log = logging.getLogger("radar")
 
 # ============================ CONFIGURACIÓN ============================
 # Todo se puede cambiar con variables de entorno sin tocar el código.
-ALERT_THRESHOLD = int(os.getenv("ALERT_THRESHOLD", 65))   # score mínimo para alertar
+ALERT_THRESHOLD = int(os.getenv("ALERT_THRESHOLD", 65))   # score mínimo para alertar (acciones)
+ALERT_THRESHOLD_CRYPTO = int(os.getenv("ALERT_THRESHOLD_CRYPTO", 50))  # crypto: menos conversación en Reddit
 MIN_MENTIONS = int(os.getenv("MIN_MENTIONS", 15))         # menciones mínimas en 24h (acciones)
 MIN_MENTIONS_CRYPTO = int(os.getenv("MIN_MENTIONS_CRYPTO", 5))  # crypto tiene menos volumen en Reddit
 DAMPING = 10   # amortigua el "x veces" cuando hay pocas menciones (2→17 ya no cuenta como x8)
@@ -50,7 +51,9 @@ ETFS = set("""SPY QQQ QQQM VOO VTI VT IWM DIA SPLG TQQQ SQQQ SOXL SOXS SOXX SMH 
 JEPQ UVXY VXX GLD SLV ARKK XLF XLE XLK XBI KRE SPXL SPXS SPXU UPRO TNA TZA LABU LABD NVDL TSLL
 BITO IBIT FBTC VUG VGT BND HYG USO EEM EFA""".split())
 # Stablecoins: no se mueven por hype
-STABLES = set("USDT USDC DAI FDUSD USDE TUSD PYUSD USDS BUSD".split())
+STABLES = set("USDT USDC DAI FDUSD USDE TUSD PYUSD USDS BUSD USD1 RLUSD USDG USDD GHO FRAX LUSD EURC XAUT PAXG".split())
+# Clases distintas de la misma empresa: se juntan en una sola
+SAME_COMPANY = {"GOOG": "GOOGL", "BRK.A": "BRK.B", "BRK-A": "BRK.B", "FOX": "FOXA", "NWS": "NWSA", "UA": "UAA"}
 COOLDOWN_H = float(os.getenv("COOLDOWN_H", 24))           # horas antes de repetir alerta del mismo ticker
 MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 4))
 INTERVAL_MIN = int(os.getenv("INTERVAL_MIN", 30))         # solo para modo bucle
@@ -359,6 +362,10 @@ def run_once(src, st, notify, now=None):
     for market, rows in (("stock", stocks_rows), ("crypto", crypto_rows)):
         for row in rows:
             sym = str(row.get("ticker", "")).upper().replace(".X", "")
+            if market == "stock" and sym in SAME_COMPANY:
+                sym = SAME_COMPANY[sym]
+                if any(c["key"] == f"stock:{sym}" for c in cands):
+                    continue   # ya está la otra clase de la misma empresa
             mentions = int(num(row.get("mentions")) or 0)
             min_m = MIN_MENTIONS if market == "stock" else MIN_MENTIONS_CRYPTO
             if not sym or mentions < min_m or sym in BLOCKED:
@@ -419,14 +426,15 @@ def run_once(src, st, notify, now=None):
         for mk, send in notify.items():
             send(f"✅ <b>Radar de Momentum {titles[mk]} conectado</b>\n\nEstado de las fuentes:\n{diag}"
                  f"\n\nCandidatos analizados: {len(by_market[mk])}. "
-                 f"Te avisaré cuando algo supere {ALERT_THRESHOLD}/100.")
+                 f"Te avisaré cuando algo supere {ALERT_THRESHOLD if mk == 'stock' else ALERT_THRESHOLD_CRYPTO}/100.")
 
     # 5) Alertas (cada mercado con su propio límite por pasada)
     sent = 0
     for mk, cands_mk in by_market.items():
         sent_mk = 0
         for c in cands_mk:
-            if c["score"] < ALERT_THRESHOLD or sent_mk >= MAX_ALERTS_PER_RUN:
+            limit = ALERT_THRESHOLD if mk == "stock" else ALERT_THRESHOLD_CRYPTO
+            if c["score"] < limit or sent_mk >= MAX_ALERTS_PER_RUN:
                 break
             t = st["tickers"].setdefault(c["key"], {})
             if c["stage"].endswith("Cayendo"):
@@ -487,6 +495,10 @@ class DemoSources(Sources):
                  "rank_24h_ago": 60, "mentions_24h_ago": 3},
                 {"rank": 5, "ticker": "DTE", "name": "DTE Energy", "mentions": 60, "upvotes": 300,
                  "rank_24h_ago": 30, "mentions_24h_ago": 10},
+                {"rank": 6, "ticker": "GOOGL", "name": "Alphabet A", "mentions": 57, "upvotes": 400,
+                 "rank_24h_ago": 30, "mentions_24h_ago": 4},
+                {"rank": 7, "ticker": "GOOG", "name": "Alphabet C", "mentions": 76, "upvotes": 500,
+                 "rank_24h_ago": 25, "mentions_24h_ago": 7},
                 {"rank": 2, "ticker": "SPY", "name": "S&P 500 ETF", "mentions": 300, "upvotes": 2000,
                  "rank_24h_ago": 9, "mentions_24h_ago": 50},
             ]
@@ -506,7 +518,7 @@ class DemoSources(Sources):
         return ({"NEWC": {"name": "New Coin", "price": 0.042, "mcap": 3.1e8, "vol": 2.4e8, "chg24": 9.0, "chg1h": 4.5},
                  "BTC": {"name": "Bitcoin", "price": 97000, "mcap": 1.9e12, "vol": 3e10, "chg24": -1.2, "chg1h": 0.1},
                  "PEPE": {"name": "Pepe", "price": 0.0000123, "mcap": 5.2e9, "vol": 2.1e9, "chg24": 12.5, "chg1h": 2.4}},
-                ["PEPE", "NEWC", "USDT"])
+                ["PEPE", "NEWC", "USDT", "USD1"])
         # NEWC: moneda en tendencia sin menciones en Reddit (se añade abajo al dict)
 
     def stock_metrics(self, sym):
@@ -514,7 +526,8 @@ class DemoSources(Sources):
                 "NVDA": {"price": 180.0, "chg": 0.4, "rvol": 0.9},
                 "ZZPN": {"price": 0.42, "chg": 85.0, "rvol": 12.0},
                 "ZS": {"price": 250.0, "chg": 3.0, "rvol": 2.5},
-                "ON": {"price": 55.0, "chg": 2.0, "rvol": 1.8}}.get(sym)
+                "ON": {"price": 55.0, "chg": 2.0, "rvol": 1.8},
+                "GOOGL": {"price": 320.0, "chg": 6.1, "rvol": 1.2}}.get(sym)
 
 
 def main():
