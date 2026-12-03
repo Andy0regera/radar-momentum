@@ -450,9 +450,12 @@ def run_once(src, st, notify, now=None):
         sent += sent_mk
 
     # 6) Resumen programado (uno por mercado)
+    # GitHub a veces se salta corridas: el resumen sale en la primera corrida
+    # dentro de las 3 horas siguientes a cada hora programada (9:00 y 16:00 NY)
     local = datetime.fromtimestamp(now, TZ)
-    tag = local.strftime("%Y-%m-%d-%H")
-    if local.hour in DIGEST_HOURS and st["last_digest"] != tag:
+    slots = [h for h in DIGEST_HOURS if h <= local.hour < h + 3]
+    tag = f"{local:%Y-%m-%d}-{slots[-1]:02d}" if slots else ""
+    if tag and st["last_digest"] != tag:
         for mk, cands_mk in by_market.items():
             if cands_mk:
                 notify[mk](format_digest(cands_mk[:8], now, titles[mk]))
