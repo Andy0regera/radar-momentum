@@ -39,15 +39,21 @@ HELP = (
     "<code>/compre GME</code> usa el precio actual\n"
     "<code>/stop GME 24.80</code> cambia el stop\n"
     "<code>/vendi GME 27.10</code> cierra la posición (precio opcional)\n"
-    "<code>/posiciones</code> ver posiciones abiertas\n\n"
+    "<code>/posiciones</code> ver posiciones abiertas\n"
+    "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
+    "<code>/lista</code> tickers vigilados para entrada\n\n"
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
-    "Te aviso: 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
+    "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
+MENU_VERSION = 2
 BOT_COMMANDS = [
     {"command": "compre", "description": "Registrar compra: /compre GME 25.40 [stop]"},
     {"command": "vendi", "description": "Cerrar posición: /vendi GME [precio]"},
     {"command": "stop", "description": "Cambiar stop: /stop GME 24.80"},
     {"command": "posiciones", "description": "Ver posiciones abiertas"},
+    {"command": "lista", "description": "Tickers vigilados para entrada"},
+    {"command": "vigilar", "description": "Vigilar entrada: /vigilar GME"},
+    {"command": "novigilar", "description": "Dejar de vigilar: /novigilar GME"},
     {"command": "ayuda", "description": "Ayuda"},
 ]
 
@@ -146,7 +152,8 @@ def parse_num(s):
 
 
 # ============================ COMANDOS DE TELEGRAM ============================
-CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start)"
+CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start|"
+                    r"vigilar|novigilar|lista)"
                     r"(?:@\w+)?\b\s*(.*)$", re.I | re.S)
 
 
@@ -166,9 +173,9 @@ def process_commands(st, tokens, chat_id, send, tz, get_bars_fn=get_bars):
     for market, token in tokens.items():
         if not token or not chat_id:
             continue
-        if not st.get("tg_menu", {}).get(market):
+        if st.get("tg_menu", {}).get(market) != MENU_VERSION:
             _tg(token, "setMyCommands", commands=BOT_COMMANDS)
-            st.setdefault("tg_menu", {})[market] = True
+            st.setdefault("tg_menu", {})[market] = MENU_VERSION
             changed = True
         res = _tg(token, "getUpdates", offset=offsets.get(market, 0), timeout=0,
                   allowed_updates=["message"])
@@ -193,6 +200,8 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
     positions = st.setdefault("positions", {})
     if cmd in ("ayuda", "help", "start"):
         return HELP
+    if cmd in ("vigilar", "novigilar", "lista"):
+        return handle_watch_command(st, market, cmd, args, ts)
     if cmd in ("posiciones", "pos"):
         mine = {k: p for k, p in positions.items() if p["market"] == market}
         if not mine:
@@ -228,6 +237,7 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
         if stop >= entry:
             return "El stop debe estar por debajo del precio de compra."
         replaced = key in positions
+        st.get("watch", {}).pop(key, None)
         positions[key] = {"sym": sym, "market": market, "entry": entry, "stop": stop, "stop0": stop,
                           "risk": entry - stop, "ts": int(ts), "peak": entry, "last_price": entry,
                           "flags": {}, "ment_peak": 0, "exit_sent": False}
@@ -367,3 +377,141 @@ def check_positions(st, send, tz, mentions_by_market=None, now=None, get_bars_fn
             n += 1
     log.info("Posiciones revisadas: %d, avisos: %d", len(st.get("positions", {})), n)
     return n
+
+
+# ============================ SEÑALES DE ENTRADA (punto 2) ============================
+WATCH_MIN_SCORE = {"stock": 45, "crypto": 35}   # score mínimo del radar para vigilar la entrada
+WATCH_MAX = 12                                  # tickers vigilados a la vez
+WATCH_TTL = {"auto": 24 * 3600, "manual": 3 * 86400}
+ENTRY_COOLDOWN = 6 * 3600                       # una señal de entrada por ticker cada 6 h
+RVOL_MIN = 3.0                                  # volumen de 5m vs. promedio
+MAX_EXTENSION_ATR = 4.0                         # más lejos del VWAP que esto = tarde, no se avisa
+
+
+def update_watchlist(st, scored, now=None):
+    """Agrega al radar de entradas los candidatos con buen score (llamado tras cada escaneo)."""
+    now = now or time.time()
+    watch = st.setdefault("watch", {})
+    held = set(st.get("positions", {}))
+    for c in scored:
+        mk = c["market"]
+        if c["score"] < WATCH_MIN_SCORE[mk] or c["stage"].endswith(("Cayendo", "Pánico", "Avanzado")):
+            continue
+        key = f"{mk}:{c['sym']}"
+        if key in held:
+            continue
+        w = watch.setdefault(key, {"sym": c["sym"], "market": mk, "src": "auto", "added": int(now)})
+        w.update(seen=int(now), score=c["score"], stage=c["stage"],
+                 ref=(c.get("m") or {}).get("price") or w.get("ref"))
+    # caducar y limitar
+    for k, w in list(watch.items()):
+        if now - w.get("seen", w["added"]) > WATCH_TTL[w["src"]] or k in held:
+            del watch[k]
+    if len(watch) > WATCH_MAX:
+        keep = sorted(watch.items(), key=lambda kv: (kv[1]["src"] != "manual", -(kv[1].get("score") or 0)))[:WATCH_MAX]
+        st["watch"] = dict(keep)
+
+
+def evaluate_entry(w, bars, now, tz):
+    """Devuelve (texto, datos) si hay ZONA DE ENTRADA, si no None."""
+    if len(bars) < 30 or now - bars[-1]["t"] > STALE_S:
+        return None
+    if w["market"] == "stock" and not in_regular_session(bars[-1]["t"], tz):
+        return None   # en acciones solo sesión regular (pre/post tiene poco volumen)
+    price = bars[-1]["c"]
+    if w.get("ref") and abs(price / w["ref"] - 1) > 0.25:
+        w["bad"] = True   # los datos de velas no corresponden a este ticker
+        return None
+    done = bars[:-1]
+    a = atr(done) or price * 0.005
+    last = done[-1]
+
+    # 1) Volumen relativo intradía (obligatorio)
+    avg_v = sum(b["v"] for b in done[-23:-3]) / 20
+    recent_v = max(b["v"] for b in done[-3:])
+    rvol = recent_v / avg_v if avg_v else 0
+    vol_ok = rvol >= RVOL_MIN
+
+    # 2) Ruptura de estructura: cierre sobre el máximo de la última hora (12 velas)
+    hi12 = max(b["h"] for b in done[-13:-1])
+    bos = last["c"] > hi12
+
+    # 3) VWAP (acciones: sesión de hoy; crypto: todas las velas ~25 h)
+    if w["market"] == "stock":
+        vw = session_vwap(done, tz)
+    else:
+        v = sum(b["v"] for b in done)
+        vw = sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in done) / v if v else None
+    above_vwap = bool(vw) and price > vw
+    extension = (price - vw) / a if vw else 0
+
+    # 4) Barrido de liquidez + recuperación (últimas 6 velas)
+    base_low = min(b["l"] for b in done[-30:-6])
+    sweep_low = min(b["l"] for b in done[-6:])
+    sweep = sweep_low < base_low and last["c"] > base_low
+
+    # 5) Social temprano
+    early = str(w.get("stage", "")).endswith("Temprano")
+
+    checks = [("Volumen", vol_ok, f"{rvol:.1f}x en 5m" if avg_v else "sin dato"),
+              ("Ruptura de estructura", bos, f"cerró sobre {pfmt(hi12)} (máx. 1h)"),
+              ("Sobre VWAP", above_vwap, f"VWAP {pfmt(vw)}" if vw else "sin dato"),
+              ("Barrido + recuperación", sweep, f"barrió {pfmt(base_low)} y recuperó"),
+              ("Hype temprano", early, w.get("stage", "—"))]
+    n = sum(ok for _, ok, _ in checks)
+    if not vol_ok or n < 3 or extension > MAX_EXTENSION_ATR or price < (vw or 0) * 0.98:
+        return None
+
+    stop = min(sweep_low if sweep else min(b["l"] for b in done[-6:]), price - a)
+    if (price - stop) / price > 0.12:
+        stop = price * 0.88
+    R = price - stop
+    L = [f"🟢 <b>ZONA DE ENTRADA · ${w['sym']}</b> ({'acción' if w['market'] == 'stock' else 'crypto'})",
+         f"Precio {pfmt(price)} · {n}/5 condiciones", ""]
+    L += [f"{'✅' if ok else '▫️'} {name}: {info}" for name, ok, info in checks]
+    L += ["", f"🛡️ Stop sugerido {pfmt(stop)} (−{R / price * 100:.1f}%, bajo el último mínimo)",
+          f"🎯 +1R {pfmt(price + R)} · +2R {pfmt(price + 2 * R)}"]
+    if extension > 2.5:
+        L.append(f"⚠️ Ya está {extension:.1f} ATR sobre el VWAP: mejor esperar un retroceso.")
+    L += ["", "Si entras, regístrala para que la vigile:",
+          f"<code>/compre {w['sym']} {price:.6g} {stop:.6g}</code>", "", DISCLAIMER]
+    return "\n".join(L), {"n": n, "rvol": rvol}
+
+
+def check_entries(st, send, tz, now=None, get_bars_fn=get_bars):
+    now = now or time.time()
+    sent = 0
+    for key, w in list(st.get("watch", {}).items()):
+        if w.get("bad") or key in st.get("positions", {}) or now - w.get("last_entry", 0) < ENTRY_COOLDOWN:
+            continue
+        res = evaluate_entry(w, get_bars_fn(w["sym"], w["market"]), now, tz)
+        if res:
+            send[w["market"]](res[0])
+            w["last_entry"] = int(now)
+            sent += 1
+    log.info("Entradas: %d vigiladas, %d señales", len(st.get("watch", {})), sent)
+    return sent
+
+
+def handle_watch_command(st, market, cmd, args, now=None):
+    now = now or time.time()
+    watch = st.setdefault("watch", {})
+    if cmd == "lista":
+        mine = [w for w in watch.values() if w["market"] == market and not w.get("bad")]
+        if not mine:
+            return "No hay tickers en vigilancia de entrada ahora. Agrega uno con <code>/vigilar GME</code>"
+        mine.sort(key=lambda w: -(w.get("score") or 0))
+        return "👀 <b>Vigilando entrada</b> (te aviso con 🟢 cuando se den las condiciones)\n\n" + "\n".join(
+            f"• <b>${w['sym']}</b> · {w.get('stage', 'manual')}" + (f" · score {w['score']}" if w.get("score") else "")
+            + (" · 📌" if w["src"] == "manual" else "") for w in mine)
+    if not args:
+        return f"Ejemplo: <code>/{cmd} GME</code>"
+    sym = args[0].upper().lstrip("$").replace("-USD", "")
+    key = f"{market}:{sym}"
+    if cmd == "vigilar":
+        watch[key] = {"sym": sym, "market": market, "src": "manual", "added": int(now), "seen": int(now),
+                      "stage": watch.get(key, {}).get("stage", "📌 manual"), "score": watch.get(key, {}).get("score")}
+        return f"📌 Vigilo ${sym} durante 3 días y te aviso con 🟢 si aparece una zona de entrada."
+    if watch.pop(key, None):
+        return f"Listo, dejo de vigilar ${sym}."
+    return f"${sym} no estaba en la lista. Mira /lista"
