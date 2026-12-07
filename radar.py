@@ -207,13 +207,20 @@ class Sources:
         try:
             r = requests.post("https://api.anthropic.com/v1/messages", timeout=40, headers={
                 "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                json={"model": ANTHROPIC_MODEL, "max_tokens": 350, "system": system,
+                json={"model": ANTHROPIC_MODEL, "max_tokens": 800, "system": system,
+                      "thinking": {"type": "disabled"},
                       "messages": [{"role": "user", "content": json.dumps(datos, ensure_ascii=False)}]})
             if not r.ok:
                 self.status["Claude"] = f"ERROR {r.status_code}: {r.text[:120]}"
                 log.warning("Claude %s: %s", r.status_code, r.text[:300])
                 return None
-            text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+            body = r.json()
+            text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text")
+            if not text.strip():
+                tipos = [b.get("type") for b in body.get("content", [])]
+                self.status["Claude"] = f"VACÍO stop={body.get('stop_reason')} bloques={tipos}"
+                log.warning("Claude sin texto: %s", json.dumps(body)[:400])
+                return None
             self.status["Claude"] = "OK"
             return parse_ai(text)
         except Exception as e:
