@@ -199,6 +199,8 @@ class Sources:
             "el contexto social y los titulares recientes. Decide UNA opción:\n"
             "- \"Entrada válida\": volumen real + estructura confirmada, precio no muy estirado sobre el VWAP "
             "(< 2.5 ATR) y hay un catalizador creíble o hype en etapa temprana.\n"
+            "Ten en cuenta la confirmación multi-temporalidad del técnico: tendencia_1h, estructura_15m, "
+            "espacio_R hasta la resistencia (máx. de ayer o de 24 h) y el estado del mercado (QQQ o BTC).\n"
             "- \"Esperar\": la idea es buena pero falta algo (precio estirado, sin catalizador claro, noticia dudosa "
             "o contradictoria); di qué nivel o confirmación esperar (retroceso al VWAP o al máximo roto).\n"
             "- \"Tarde\": el movimiento ya ocurrió (subida grande hoy, noticia vieja ya descontada, hype avanzado).\n"
