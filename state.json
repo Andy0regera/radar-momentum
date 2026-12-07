@@ -1,7 +1,7 @@
 {
  "fail_streak": 0,
  "last_digest": "2026-12-06-16",
- "runs": 267,
+ "runs": 268,
  "tickers": {
   "crypto:AAVE": {
    "last_mentions": 0,
@@ -13,7 +13,7 @@
   },
   "crypto:AERO": {
    "last_mentions": 0,
-   "last_ts": 1796594016
+   "last_ts": 1796620884
   },
   "crypto:AKA": {
    "last_mentions": 5,
@@ -27,7 +27,7 @@
    "last_alert": 1796568890,
    "last_alert_score": 50,
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:AMC": {
    "last_mentions": 7,
@@ -57,7 +57,7 @@
   },
   "crypto:BCH": {
    "last_mentions": 5,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:BDX": {
    "last_mentions": 0,
@@ -84,8 +84,8 @@
   "crypto:BTC": {
    "last_alert": 1796511042,
    "last_alert_score": 74,
-   "last_mentions": 510,
-   "last_ts": 1796620095
+   "last_mentions": 506,
+   "last_ts": 1796620884
   },
   "crypto:BTW": {
    "last_mentions": 0,
@@ -131,7 +131,7 @@
   },
   "crypto:ECC": {
    "last_mentions": 29,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ENA": {
    "last_mentions": 0,
@@ -139,13 +139,13 @@
   },
   "crypto:ESP": {
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ETH": {
    "last_alert": 1796511042,
    "last_alert_score": 53,
    "last_mentions": 39,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ETHFI": {
    "last_mentions": 0,
@@ -176,8 +176,8 @@
    "last_ts": 1796514464
   },
   "crypto:FTX": {
-   "last_mentions": 14,
-   "last_ts": 1796620095
+   "last_mentions": 15,
+   "last_ts": 1796620884
   },
   "crypto:GME": {
    "last_mentions": 5,
@@ -185,7 +185,7 @@
   },
   "crypto:GPT": {
    "last_mentions": 8,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:GRAM": {
    "last_mentions": 0,
@@ -199,7 +199,7 @@
   },
   "crypto:HYPE": {
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ICP": {
    "last_mentions": 0,
@@ -207,7 +207,7 @@
   },
   "crypto:ID": {
    "last_mentions": 8,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:INJ": {
    "last_mentions": 0,
@@ -223,7 +223,7 @@
   },
   "crypto:IT": {
    "last_mentions": 11,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ITS": {
    "last_mentions": 5,
@@ -255,7 +255,7 @@
   },
   "crypto:LINK": {
    "last_mentions": 0,
-   "last_ts": 1796597537
+   "last_ts": 1796620884
   },
   "crypto:LIT": {
    "last_mentions": 0,
@@ -290,8 +290,8 @@
    "last_ts": 1796203508
   },
   "crypto:MSTR": {
-   "last_mentions": 30,
-   "last_ts": 1796620095
+   "last_mentions": 29,
+   "last_ts": 1796620884
   },
   "crypto:NAV": {
    "last_mentions": 5,
@@ -301,7 +301,7 @@
    "last_alert": 1796511042,
    "last_alert_score": 52,
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:NOW": {
    "last_mentions": 5,
@@ -317,7 +317,7 @@
   },
   "crypto:OG": {
    "last_mentions": 6,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:OMG": {
    "last_mentions": 5,
@@ -341,13 +341,13 @@
   },
   "crypto:PENGU": {
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:PEPE": {
    "last_alert": 1796543582,
    "last_alert_score": 50,
    "last_mentions": 0,
-   "last_ts": 1796611370
+   "last_ts": 1796620884
   },
   "crypto:PI": {
    "last_mentions": 0,
@@ -379,7 +379,7 @@
   },
   "crypto:QC": {
    "last_mentions": 9,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:QI": {
    "last_mentions": 0,
@@ -394,14 +394,14 @@
    "last_ts": 1796583351
   },
   "crypto:QRL": {
-   "last_mentions": 5,
-   "last_ts": 1796615070
+   "last_mentions": 0,
+   "last_ts": 1796620884
   },
   "crypto:QTC": {
    "last_alert": 1796371454,
    "last_alert_score": 50,
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:RAIL": {
    "last_mentions": 0,
@@ -425,7 +425,7 @@
   },
   "crypto:SHA": {
    "last_mentions": 11,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:SHIB": {
    "last_mentions": 0,
@@ -441,7 +441,7 @@
   },
   "crypto:SOL": {
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:SPY": {
    "last_mentions": 5,
@@ -449,7 +449,7 @@
   },
   "crypto:SSL": {
    "last_mentions": 5,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:STABLE": {
    "last_mentions": 0,
@@ -463,7 +463,7 @@
    "last_alert": 1796620095,
    "last_alert_score": 50,
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:SUI": {
    "last_mentions": 0,
@@ -547,7 +547,7 @@
   },
   "crypto:XRP": {
    "last_mentions": 0,
-   "last_ts": 1796611370
+   "last_ts": 1796620884
   },
   "crypto:XTEN": {
    "last_mentions": 0,
@@ -565,7 +565,7 @@
    "last_alert": 1796327954,
    "last_alert_score": 53,
    "last_mentions": 0,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "crypto:ZERO": {
    "last_mentions": 5,
@@ -585,7 +585,7 @@
   },
   "stock:AG": {
    "last_mentions": 33,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:ALAB": {
    "last_mentions": 15,
@@ -593,7 +593,7 @@
   },
   "stock:AMD": {
    "last_mentions": 27,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:AMZN": {
    "last_mentions": 16,
@@ -677,7 +677,7 @@
   },
   "stock:GLP": {
    "last_mentions": 17,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:GME": {
    "last_mentions": 16,
@@ -749,11 +749,11 @@
    "last_alert": 1796350793,
    "last_alert_score": 75,
    "last_mentions": 41,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:MU": {
    "last_mentions": 33,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:NBIS": {
    "last_mentions": 16,
@@ -776,12 +776,12 @@
   "stock:NVDA": {
    "last_alert": 1795517346,
    "last_alert_score": 72,
-   "last_mentions": 318,
-   "last_ts": 1796620095
+   "last_mentions": 317,
+   "last_ts": 1796620884
   },
   "stock:NYT": {
    "last_mentions": 19,
-   "last_ts": 1796620095
+   "last_ts": 1796620884
   },
   "stock:ORCL": {
    "last_mentions": 15,
@@ -792,6 +792,10 @@
    "last_alert_score": 69,
    "last_mentions": 16,
    "last_ts": 1796402321
+  },
+  "stock:PB": {
+   "last_mentions": 15,
+   "last_ts": 1796620884
   },
   "stock:PLTR": {
    "last_mentions": 16,
