@@ -589,6 +589,15 @@ def run_once(src, st, notify, now=None):
             sent_mk += 1
         sent += sent_mk
 
+    # 5b) Autoprueba de Claude: en corridas manuales sin alertas, analiza el mejor candidato
+    # y lo deja en el log (no envía nada a Telegram)
+    if (sent == 0 and scored and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.getenv("ANTHROPIC_API_KEY")):
+        top = max(scored, key=lambda x: x["score"])
+        top["news"] = src.news(top)
+        top["ai"] = src.ai_summary(top, top["news"])
+        log.info("Autoprueba Claude con %s: %s", top["sym"], top["ai"])
+
     # 6) Resumen programado (uno por mercado)
     # GitHub a veces se salta corridas: el resumen sale en la primera corrida
     # dentro de las 3 horas siguientes a cada hora programada (9:00 y 16:00 NY)
