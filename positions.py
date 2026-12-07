@@ -528,7 +528,98 @@ def update_watchlist(st, scored, now=None):
         st["watch"] = dict(keep)
 
 
-def evaluate_entry(w, bars, now, tz):
+# ============================ MULTI-TEMPORALIDAD Y FILTRO DE MERCADO (paso 3) ============================
+MARKET_REF = {"stock": "QQQ", "crypto": "BTC"}
+BLOCK_RETRY = 3600            # si un filtro bloquea, se vuelve a mirar el ticker en 1 h
+
+
+def resample(bars, minutes):
+    """Agrupa velas de 5 min en velas de `minutes` (15, 60...)."""
+    sec = minutes * 60
+    out = []
+    for b in bars:
+        k = b["t"] // sec * sec
+        if out and out[-1]["t"] == k:
+            o = out[-1]
+            o["h"], o["l"], o["c"], o["v"] = max(o["h"], b["h"]), min(o["l"], b["l"]), b["c"], o["v"] + b["v"]
+        else:
+            out.append({"t": k, "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "v": b["v"]})
+    return out
+
+
+def ema(vals, n):
+    if len(vals) < n:
+        return []
+    k = 2 / (n + 1)
+    e = [sum(vals[:n]) / n]
+    for v in vals[n:]:
+        e.append(v * k + e[-1] * (1 - k))
+    return e
+
+
+def prev_day_levels(bars, tz, market):
+    """Máximo/mínimo del día anterior (acciones, sesión regular) o de las últimas 24 h sin la última hora (crypto)."""
+    if not bars:
+        return None, None
+    if market == "crypto":
+        old = bars[:-12]
+        return (max(b["h"] for b in old), min(b["l"] for b in old)) if old else (None, None)
+    today = datetime.fromtimestamp(bars[-1]["t"], tz).date()
+    days = {}
+    for b in bars:
+        if in_regular_session(b["t"], tz):
+            d = datetime.fromtimestamp(b["t"], tz).date()
+            if d < today:
+                days.setdefault(d, []).append(b)
+    if not days:
+        return None, None
+    prev = days[max(days)]
+    return max(b["h"] for b in prev), min(b["l"] for b in prev)
+
+
+def mtf_context(bars):
+    """Tendencia 1H (EMA20) y estructura 15m. Devuelve dict; None = sin datos suficientes."""
+    done = bars[:-1]
+    h1 = resample(done, 60)[:-1]          # solo velas de 1 h completas
+    m15 = resample(done, 15)[:-1]
+    ctx = {"trend_1h": None, "trend_txt": "sin datos", "struct_15m": None, "struct_txt": "sin datos"}
+    n1 = 20 if len(h1) >= 24 else 10
+    e1 = ema([b["c"] for b in h1], n1)
+    if len(e1) >= 4:
+        up, down = h1[-1]["c"] > e1[-1] and e1[-1] >= e1[-4], h1[-1]["c"] < e1[-1] and e1[-1] < e1[-4]
+        ctx["trend_1h"] = "alcista" if up else "bajista" if down else "lateral"
+        ctx["trend_txt"] = f"{ctx['trend_1h']} (EMA{n1} 1H {pfmt(e1[-1])})"
+    e15 = ema([b["c"] for b in m15], 20)
+    if len(e15) >= 1 and len(m15) >= 8:
+        hl = min(b["l"] for b in m15[-4:]) > min(b["l"] for b in m15[-8:-4])
+        above = m15[-1]["c"] > e15[-1]
+        ctx["struct_15m"] = hl and above
+        ctx["struct_txt"] = ("mínimos crecientes sobre EMA20" if ctx["struct_15m"]
+                             else "sobre EMA20" if above else "bajo EMA20")
+    return ctx
+
+
+def market_context(market, get_bars_fn, tz, now):
+    """¿El mercado general acompaña? Acciones: QQQ sobre su VWAP y sin caer >0.6% en 1 h.
+    Crypto: BTC sin caer >1.2% en 1 h y cerca/sobre su VWAP de 24 h."""
+    ref = MARKET_REF[market]
+    b = get_bars_fn(ref, market)
+    if len(b) < 14 or now - b[-1]["t"] > STALE_S:
+        return {"ok": True, "txt": f"{ref}: sin datos (no se filtra)"}
+    price = b[-1]["c"]
+    chg = (price / b[-13]["c"] - 1) * 100
+    if market == "stock":
+        vw = session_vwap(b, tz)
+        ok = (vw is None or price >= vw * 0.999) and chg > -0.6
+    else:
+        v = sum(x["v"] for x in b)
+        vw = sum((x["h"] + x["l"] + x["c"]) / 3 * x["v"] for x in b) / v if v else None
+        ok = (vw is None or price >= vw * 0.995) and chg > -1.2
+    pos = ("sobre" if price >= vw else "bajo") + f" VWAP {pfmt(vw)}" if vw else "VWAP sin dato"
+    return {"ok": ok, "txt": f"{ref} {pfmt(price)} · {chg:+.1f}% 1h · {pos}"}
+
+
+def evaluate_entry(w, bars, now, tz, mkt=None):
     """Devuelve (texto, datos) si hay ZONA DE ENTRADA, si no None."""
     if len(bars) < 30 or now - bars[-1]["t"] > STALE_S:
         return None
@@ -582,9 +673,37 @@ def evaluate_entry(w, bars, now, tz):
     if (price - stop) / price > 0.12:
         stop = price * 0.88
     R = price - stop
+
+    # Paso 3: multi-temporalidad, espacio hasta la resistencia y mercado general
+    mtf = mtf_context(bars)
+    pdh, pdl = prev_day_levels(done, tz, w["market"])
+    lvl_name = "máx. de ayer" if w["market"] == "stock" else "máx. 24h"
+    room = (pdh - price) / R if pdh and pdh > price else None
+    if pdh and price >= pdh:
+        room_txt, room_ok = f"rompió el {lvl_name} ({pfmt(pdh)})", True
+    elif room is not None:
+        room_ok = room >= 1.0
+        room_txt = f"{lvl_name} {pfmt(pdh)} a {room:.1f}R"
+    else:
+        room_txt, room_ok = "sin dato", True
+    mkt = mkt or {"ok": True, "txt": "sin dato"}
+    block = None
+    if not mkt["ok"]:
+        block = "mercado en contra"
+    elif mtf["trend_1h"] == "bajista":
+        block = "tendencia 1H bajista"
+    elif not room_ok:
+        block = "resistencia muy cerca"
+    mtf_checks = [("Tendencia 1H", mtf["trend_1h"] != "bajista", mtf["trend_txt"]),
+                  ("Estructura 15m", bool(mtf["struct_15m"]), mtf["struct_txt"]),
+                  ("Espacio hasta resistencia", room_ok, room_txt),
+                  ("Mercado", mkt["ok"], mkt["txt"])]
     L = [f"🟢 <b>ZONA DE ENTRADA · ${w['sym']}</b> ({'acción' if w['market'] == 'stock' else 'crypto'})",
          f"Precio {pfmt(price)} · {n}/5 condiciones", ""]
     L += [f"{'✅' if ok else '▫️'} {name}: {info}" for name, ok, info in checks]
+    L += ["", "📐 <b>Confirmación</b>"]
+    icons = {"Tendencia 1H": {"alcista": "✅", "bajista": "⚠️"}.get(mtf["trend_1h"], "▫️")}
+    L += [f"{icons.get(name, '✅' if ok else '⚠️')} {name}: {info}" for name, ok, info in mtf_checks]
     L += ["", f"🛡️ Stop sugerido {pfmt(stop)} (−{R / price * 100:.1f}%, bajo el último mínimo)",
           f"🎯 +1R {pfmt(price + R)} · +2R {pfmt(price + 2 * R)}", "{SIZE}"]
     if extension > 2.5:
@@ -596,9 +715,17 @@ def evaluate_entry(w, bars, now, tz):
     data = {"n": n, "rvol": round(rvol, 1), "precio": price, "stop": stop, "vwap": vw,
             "atr_sobre_vwap": round(extension, 1), "max_1h_roto": hi12,
             "cambio_hoy_pct": round((price / first["o"] - 1) * 100, 1) if first["o"] else None,
-            "condiciones": {name: ok for name, ok, _ in checks},
+            "condiciones": {name: ok for name, ok, _ in checks + mtf_checks},
+            "tendencia_1h": mtf["trend_1h"], "estructura_15m": mtf["struct_15m"],
+            "resistencia": pdh, "espacio_R": round(room, 1) if room is not None else None,
+            "mercado": mkt["txt"],
             "_levels": [(price + 2 * R, "+2R", "#2ecc71"), (price + R, "+1R", "#7bd88f"), (price, "Entrada", "#58a6ff"),
-                        (stop, "Stop", "#ef5350"), (hi12, "Máx. 1h", "#a371f7")]}
+                        (stop, "Stop", "#ef5350"), (hi12, "Máx. 1h", "#a371f7"),
+                        (pdh if pdh and abs(pdh / price - 1) < 0.15 else None,
+                         "Máx. ayer" if w["market"] == "stock" else "Máx. 24h", "#f0883e")]}
+    if block:
+        data["bloqueo"] = block
+        return None, data
     return "\n".join(L), data
 
 
@@ -629,11 +756,23 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
     if daily_halted(st, tz, now):
         log.info("Entradas en pausa por pérdida diaria máxima")
         return 0
+    mkt_cache = {}
+    blocked = 0
     for key, w in list(st.get("watch", {}).items()):
-        if w.get("bad") or key in st.get("positions", {}) or now - w.get("last_entry", 0) < ENTRY_COOLDOWN:
+        if w.get("bad") or key in st.get("positions", {}) or now - w.get("last_entry", 0) < ENTRY_COOLDOWN \
+                or now - w.get("last_block", 0) < BLOCK_RETRY:
             continue
         bars = get_bars_fn(w["sym"], w["market"])
-        res = evaluate_entry(w, bars, now, tz)
+        if w["market"] not in mkt_cache:
+            mkt_cache[w["market"]] = market_context(w["market"], get_bars_fn, tz, now)
+        res = evaluate_entry(w, bars, now, tz, mkt_cache[w["market"]])
+        if res and res[0] is None:
+            data = res[1]
+            data.pop("_levels", None)
+            w["last_block"] = int(now)
+            blocked += 1
+            journal_add(st, w, data, "Filtro: " + data["bloqueo"], False, now)   # se mide si el filtro acierta
+            continue
         if res:
             text, data = res
             levels = data.pop("_levels", [])
@@ -656,8 +795,8 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             mid = send[w["market"]](text)
             send_chart(send[w["market"]], bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
             sent += 1
-    log.info("Entradas: %d vigiladas, %d señales, %d descartadas por tarde",
-             len(st.get("watch", {})), sent, late)
+    log.info("Entradas: %d vigiladas, %d señales, %d descartadas por tarde, %d bloqueadas por filtro",
+             len(st.get("watch", {})), sent, late, blocked)
     return sent
 
 
@@ -689,7 +828,8 @@ def handle_watch_command(st, market, cmd, args, now=None):
 # ============================ DIARIO DE SEÑALES Y ESTADÍSTICAS ============================
 JOURNAL_MAX = 400
 COND_SHORT = {"Volumen": "Volumen", "Ruptura de estructura": "Ruptura", "Sobre VWAP": "VWAP",
-              "Barrido + recuperación": "Barrido", "Hype temprano": "Hype temprano"}
+              "Barrido + recuperación": "Barrido", "Hype temprano": "Hype temprano",
+              "Estructura 15m": "Estructura 15m"}
 
 
 def journal_add(st, w, data, verdict, sent, now):
@@ -794,10 +934,13 @@ def stats_text(st, market, days=None, weekly=False, now=None):
     groups = [("✅ Entrada válida", [j for j in js if j.get("verdict") == "Entrada válida"]),
               ("⏸️ Esperar", [j for j in js if j.get("verdict") == "Esperar"]),
               ("⌛ Tarde (no enviadas)", [j for j in js if j.get("verdict") == "Tarde"]),
+              ("🚫 Mercado en contra", [j for j in js if j.get("verdict") == "Filtro: mercado en contra"]),
+              ("🚫 Tendencia 1H bajista", [j for j in js if j.get("verdict") == "Filtro: tendencia 1H bajista"]),
+              ("🚫 Resistencia cerca", [j for j in js if j.get("verdict") == "Filtro: resistencia muy cerca"]),
               ("Sin veredicto", [j for j in js if not j.get("verdict")])]
     g = [(name, *_wr(items)) for name, items in groups if items]
     if g:
-        L += ["🧠 <b>Según el veredicto de Claude</b>",
+        L += ["🧠 <b>Según el veredicto de Claude y los filtros</b>",
               "<pre>" + "\n".join(f"{n:<24}{w:>5} ({c})" for n, w, c in g) + "</pre>"]
     conds = []
     for full, short in COND_SHORT.items():
