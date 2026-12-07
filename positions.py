@@ -401,7 +401,7 @@ def update_watchlist(st, scored, now=None):
         if key in held:
             continue
         w = watch.setdefault(key, {"sym": c["sym"], "market": mk, "src": "auto", "added": int(now)})
-        w.update(seen=int(now), score=c["score"], stage=c["stage"],
+        w.update(seen=int(now), score=c["score"], stage=c["stage"], name=c.get("name") or w.get("name"),
                  ref=(c.get("m") or {}).get("price") or w.get("ref"))
     # caducar y limitar
     for k, w in list(watch.items()):
@@ -475,21 +475,61 @@ def evaluate_entry(w, bars, now, tz):
         L.append(f"⚠️ Ya está {extension:.1f} ATR sobre el VWAP: mejor esperar un retroceso.")
     L += ["", "Si entras, regístrala para que la vigile:",
           f"<code>/compre {w['sym']} {price:.6g} {stop:.6g}</code>", "", DISCLAIMER]
-    return "\n".join(L), {"n": n, "rvol": rvol}
+    first = next((b for b in bars if datetime.fromtimestamp(b["t"], tz).date()
+                  == datetime.fromtimestamp(bars[-1]["t"], tz).date()), bars[0])
+    data = {"n": n, "rvol": round(rvol, 1), "precio": price, "stop": stop, "vwap": vw,
+            "atr_sobre_vwap": round(extension, 1), "max_1h_roto": hi12,
+            "cambio_hoy_pct": round((price / first["o"] - 1) * 100, 1) if first["o"] else None,
+            "condiciones": {name: ok for name, ok, _ in checks}}
+    return "\n".join(L), data
 
 
-def check_entries(st, send, tz, now=None, get_bars_fn=get_bars):
+VERDICT_ICON = {"Entrada válida": "✅", "Esperar": "⏸️", "Tarde": "⌛"}
+
+
+def add_verdict(text, v, news=None):
+    """Inserta el veredicto de Claude (y titulares) bajo la cabecera de la señal."""
+    lines = text.split("\n")
+    if v["veredicto"] == "Esperar":
+        lines[0] = lines[0].replace("🟢 <b>ZONA DE ENTRADA", "🟡 <b>ZONA DE ENTRADA (esperar)")
+    block = [f"🧠 <b>{VERDICT_ICON.get(v['veredicto'], '❓')} {v['veredicto']}</b>: {html_escape(v['razon'])}"]
+    if v.get("plan"):
+        block.append(f"📋 {html_escape(v['plan'])}")
+    for n in (news or [])[:2]:
+        block.append(f"📰 {html_escape(n['title'][:110])} <i>({html_escape(n.get('source', ''))})</i>")
+    return "\n".join(lines[:2] + [""] + block + lines[2:])
+
+
+def html_escape(t):
+    return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
+    """judge(w, data) -> (veredicto dict o None, titulares). Si dice "Tarde" no se envía."""
     now = now or time.time()
-    sent = 0
+    sent = late = 0
     for key, w in list(st.get("watch", {}).items()):
         if w.get("bad") or key in st.get("positions", {}) or now - w.get("last_entry", 0) < ENTRY_COOLDOWN:
             continue
         res = evaluate_entry(w, get_bars_fn(w["sym"], w["market"]), now, tz)
         if res:
-            send[w["market"]](res[0])
+            text, data = res
             w["last_entry"] = int(now)
+            if judge:
+                try:
+                    v, news = judge(w, data)
+                except Exception as e:
+                    log.info("veredicto no disponible (%s)", type(e).__name__)
+                    v, news = None, []
+                if v and v["veredicto"] == "Tarde":
+                    late += 1
+                    continue   # Claude considera que ya llegó tarde: no molestar
+                if v:
+                    text = add_verdict(text, v, news)
+            send[w["market"]](text)
             sent += 1
-    log.info("Entradas: %d vigiladas, %d señales", len(st.get("watch", {})), sent)
+    log.info("Entradas: %d vigiladas, %d señales, %d descartadas por tarde",
+             len(st.get("watch", {})), sent, late)
     return sent
 
 
