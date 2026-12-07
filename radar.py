@@ -580,8 +580,24 @@ def telegram_notifier(token, chat, label=""):
                                     "disable_web_page_preview": True}, timeout=15)
             if not r.ok:
                 log.error("Telegram: %s", r.text[:200])
+                return None
+            return r.json().get("result", {}).get("message_id")
         except Exception as ex:
             log.error("Telegram: %s", ex)
+            return None
+
+    def photo(png, caption="", reply_to=None):
+        try:
+            data = {"chat_id": chat, "caption": caption, "parse_mode": "HTML"}
+            if reply_to:
+                data["reply_to_message_id"] = reply_to
+            r = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", data=data,
+                              files={"photo": ("grafico.png", png, "image/png")}, timeout=30)
+            if not r.ok:
+                log.error("Telegram foto: %s", r.text[:200])
+        except Exception as ex:
+            log.error("Telegram foto: %s", ex)
+    send.photo = photo
     return send
 
 
