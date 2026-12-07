@@ -51,11 +51,12 @@ HELP = (
     "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
     "<code>/lista</code> tickers vigilados para entrada\n"
     "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
-    "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n\n"
+    "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n"
+    "<code>/stats</code> qué tan bien funcionan las señales (<code>/stats 7</code> = última semana)\n\n"
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
     "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
-MENU_VERSION = 3
+MENU_VERSION = 4
 BOT_COMMANDS = [
     {"command": "compre", "description": "Registrar compra: /compre GME 25.40 [stop]"},
     {"command": "vendi", "description": "Cerrar posición: /vendi GME [precio]"},
@@ -68,6 +69,7 @@ BOT_COMMANDS = [
     {"command": "riesgo", "description": "% de riesgo por operación: /riesgo 1"},
     {"command": "limite", "description": "Pérdida diaria máx. en R: /limite 3"},
     {"command": "config", "description": "Ver capital, riesgo y resultado de hoy"},
+    {"command": "stats", "description": "Estadísticas de las señales (/stats 7 = última semana)"},
     {"command": "ayuda", "description": "Ayuda"},
 ]
 
@@ -167,7 +169,7 @@ def parse_num(s):
 
 # ============================ COMANDOS DE TELEGRAM ============================
 CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start|"
-                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config)"
+                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config|stats|estadisticas|estadísticas)"
                     r"(?:@\w+)?\b\s*(.*)$", re.I | re.S)
 
 
@@ -289,6 +291,9 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
         return HELP
     if cmd in ("vigilar", "novigilar", "lista"):
         return handle_watch_command(st, market, cmd, args, ts)
+    if cmd in ("stats", "estadisticas", "estadísticas"):
+        d = parse_num(args[0]) if args else None
+        return stats_text(st, market, days=int(d) if d else None)
     if cmd in ("capital", "riesgo", "limite", "límite", "config"):
         return handle_config_command(st, "limite" if cmd == "límite" else cmd, args, tz)
     if cmd in ("posiciones", "pos"):
@@ -634,6 +639,7 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             levels = data.pop("_levels", [])
             text = text.replace("{SIZE}", size_line(st, w["market"], data["precio"], data["stop"]))
             w["last_entry"] = int(now)
+            v = None
             if judge:
                 try:
                     v, news = judge(w, data)
@@ -642,9 +648,11 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                     v, news = None, []
                 if v and v["veredicto"] == "Tarde":
                     late += 1
+                    journal_add(st, w, data, "Tarde", False, now)   # se registra para medir el filtro
                     continue   # Claude considera que ya llegó tarde: no molestar
                 if v:
                     text = add_verdict(text, v, news)
+            journal_add(st, w, data, v["veredicto"] if v else None, True, now)
             mid = send[w["market"]](text)
             send_chart(send[w["market"]], bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
             sent += 1
@@ -675,3 +683,145 @@ def handle_watch_command(st, market, cmd, args, now=None):
     if watch.pop(key, None):
         return f"Listo, dejo de vigilar ${sym}."
     return f"${sym} no estaba en la lista. Mira /lista"
+
+
+
+# ============================ DIARIO DE SEÑALES Y ESTADÍSTICAS ============================
+JOURNAL_MAX = 400
+COND_SHORT = {"Volumen": "Volumen", "Ruptura de estructura": "Ruptura", "Sobre VWAP": "VWAP",
+              "Barrido + recuperación": "Barrido", "Hype temprano": "Hype temprano"}
+
+
+def journal_add(st, w, data, verdict, sent, now):
+    j = st.setdefault("journal", [])
+    j.append({"sym": w["sym"], "market": w["market"], "ts": int(now), "entry": data["precio"],
+              "stop": data["stop"], "R": data["precio"] - data["stop"], "n": data["n"],
+              "cond": data.get("condiciones", {}), "rvol": data.get("rvol"),
+              "ext": data.get("atr_sobre_vwap"), "stage": w.get("stage"), "score": w.get("score"),
+              "verdict": verdict, "sent": sent, "res1": None, "hit2": False, "mfe": 0.0, "done": False})
+    st["journal"] = j[-JOURNAL_MAX:]
+
+
+def _expiry(j, tz):
+    if j["market"] == "stock":
+        d = datetime.fromtimestamp(j["ts"], tz)
+        return int(d.replace(hour=16, minute=0, second=0, microsecond=0).timestamp())
+    return j["ts"] + 24 * 3600
+
+
+def resolve_signal(j, bars, now, tz):
+    """Recalcula el resultado de una señal con las velas posteriores. Conservador: si en la misma
+    vela se tocan stop y objetivo, cuenta como stop."""
+    R = j["R"] or j["entry"] * 0.01
+    exp = _expiry(j, tz)
+    after = [b for b in bars if j["ts"] <= b["t"] < exp]
+    res1, hit2, mfe = None, False, 0.0
+    for b in after:
+        mfe = max(mfe, (b["h"] - j["entry"]) / R)
+        if b["l"] <= j["stop"]:
+            if res1 is None:
+                res1 = "loss"
+            j.update(res1=res1, hit2=hit2, mfe=round(mfe, 2), done=True, r_close=None)
+            return
+        if res1 is None and b["h"] >= j["entry"] + R:
+            res1 = "win"
+        if b["h"] >= j["entry"] + 2 * R:
+            j.update(res1=res1 or "win", hit2=True, mfe=round(mfe, 2), done=True)
+            return
+    j.update(res1=res1, hit2=hit2, mfe=round(mfe, 2))
+    if now >= exp:
+        last = after[-1]["c"] if after else j["entry"]
+        if j["res1"] is None:
+            j["res1"] = "flat"
+            j["r_close"] = round((last - j["entry"]) / R, 2)
+        j["done"] = True
+
+
+def check_journal(st, send, tz, now=None, get_bars_fn=get_bars):
+    """Actualiza los resultados de las señales abiertas y envía el resumen semanal (domingo 6 pm NY)."""
+    now = now or time.time()
+    cache = {}
+    pending = [j for j in st.get("journal", []) if not j.get("done") and now - j["ts"] < 3 * 86400]
+    for j in pending:
+        k = (j["sym"], j["market"])
+        if k not in cache:
+            cache[k] = get_bars_fn(*k)
+        if cache[k]:
+            resolve_signal(j, cache[k], now, tz)
+        elif now - j["ts"] > 2 * 86400:
+            j["done"] = True   # sin datos: se descarta
+    local = datetime.fromtimestamp(now, tz)
+    tag = local.strftime("%G-W%V")
+    if local.weekday() == 6 and local.hour >= 18 and st.get("last_weekly") != tag:
+        st["last_weekly"] = tag
+        for mk in ("stock", "crypto"):
+            send[mk](stats_text(st, mk, days=7, weekly=True))
+    log.info("Diario: %d señales abiertas revisadas", len(pending))
+
+
+def _wr(items):
+    w = sum(1 for j in items if j["res1"] == "win")
+    l = sum(1 for j in items if j["res1"] == "loss")
+    return (f"{w / (w + l) * 100:.0f}%" if w + l else "—"), w + l
+
+
+def _exp_r(items):
+    if not items:
+        return 0.0
+    tot = sum(1 if j["res1"] == "win" else -1 if j["res1"] == "loss" else (j.get("r_close") or 0) for j in items)
+    return tot / len(items)
+
+
+def stats_text(st, market, days=None, weekly=False, now=None):
+    now = now or time.time()
+    js = [j for j in st.get("journal", []) if j["market"] == market and j.get("res1")
+          and (days is None or now - j["ts"] < days * 86400)]
+    title = ("📅 <b>Resumen semanal del radar</b>" if weekly else "📊 <b>Estadísticas del radar</b>") + \
+        f" ({'acciones' if market == 'stock' else 'crypto'}{', últimos ' + str(days) + ' días' if days else ''})"
+    open_n = sum(1 for j in st.get("journal", []) if j["market"] == market and not j.get("res1"))
+    if not js:
+        return (f"{title}\n\nAún no hay señales con resultado"
+                + (f" ({open_n} en seguimiento)." if open_n else ".")
+                + "\nCada 🟢 queda registrada y compruebo si llega a +1R antes que al stop.")
+    sent = [j for j in js if j.get("sent")]
+    wr, nn = _wr(sent)
+    rows = [("Señales enviadas", f"{len(sent)}"),
+            ("Ganan (+1R antes del stop)", f"{wr}"),
+            ("Llegan a +2R", f"{sum(j['hit2'] for j in sent) / len(sent) * 100:.0f}%" if sent else "—"),
+            ("Esperanza por señal", f"{_exp_r(sent):+.2f}R" if sent else "—")]
+    L = [title, "", "<pre>" + "\n".join(f"{a:<27}{b:>7}" for a, b in rows) + "</pre>"]
+
+    groups = [("✅ Entrada válida", [j for j in js if j.get("verdict") == "Entrada válida"]),
+              ("⏸️ Esperar", [j for j in js if j.get("verdict") == "Esperar"]),
+              ("⌛ Tarde (no enviadas)", [j for j in js if j.get("verdict") == "Tarde"]),
+              ("Sin veredicto", [j for j in js if not j.get("verdict")])]
+    g = [(name, *_wr(items)) for name, items in groups if items]
+    if g:
+        L += ["🧠 <b>Según el veredicto de Claude</b>",
+              "<pre>" + "\n".join(f"{n:<24}{w:>5} ({c})" for n, w, c in g) + "</pre>"]
+    conds = []
+    for full, short in COND_SHORT.items():
+        if full == "Volumen":
+            continue
+        con = [j for j in sent if j["cond"].get(full)]
+        sin = [j for j in sent if not j["cond"].get(full)]
+        if con:
+            conds.append((short, _wr(con)[0], _wr(sin)[0]))
+    if conds:
+        L += ["🔎 <b>Por condición</b> (con / sin)",
+              "<pre>" + "\n".join(f"{s:<15}{a:>5} / {b:>4}" for s, a, b in conds) + "</pre>"]
+    byn = [(k, *_wr([j for j in sent if j["n"] == k])) for k in (3, 4, 5)]
+    byn = [x for x in byn if x[2]]
+    if byn:
+        L.append("🎯 Por nº de condiciones: " + " · ".join(f"{k}/5 → {w} ({c})" for k, w, c in byn))
+    closed = [c for c in st.get("closed", []) if c.get("market") == market
+              and (days is None or now - c["ts"] < days * 86400)]
+    if closed:
+        wins = sum(1 for c in closed if c["r"] > 0)
+        L.append(f"\n💼 <b>Tus operaciones</b>: {len(closed)} · ganadoras {wins / len(closed) * 100:.0f}% · "
+                 f"total {sum(c['r'] for c in closed):+.1f}R")
+    if len(sent) < 20:
+        L.append(f"\n<i>Muestra pequeña ({len(sent)} señales): con menos de 20 los porcentajes aún engañan.</i>")
+    if open_n:
+        L.append(f"<i>{open_n} señales siguen en seguimiento.</i>")
+    return "\n".join(L)
