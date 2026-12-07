@@ -765,9 +765,10 @@ def main():
     if a.once:
         st = load_state()
         try:
-            run_once(src, st, notify)
+            pos.update_watchlist(st, run_once(src, st, notify))
             pos.process_commands(st, tokens, chat, notify, TZ)
             pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
+            pos.check_entries(st, notify, TZ)
         except Exception:
             log.exception("Error en la pasada")
         save_state(st)
@@ -785,12 +786,14 @@ def main():
             pos.process_commands(st, tokens, chat, notify, TZ)
             if t0 - st.get("last_scan", 0) >= SCAN_EVERY_MIN * 60 - 30:
                 src.status = {}
-                run_once(src, st, notify, now=t0)
+                pos.update_watchlist(st, run_once(src, st, notify, now=t0) or [], t0)
                 st["last_scan"] = int(t0)
                 pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
+                pos.check_entries(st, notify, TZ)
                 last_pos = t0
-            elif st.get("positions") and t0 - last_pos >= POS_EVERY_MIN * 60 - 5:
+            elif (st.get("positions") or st.get("watch")) and t0 - last_pos >= POS_EVERY_MIN * 60 - 5:
                 pos.check_positions(st, notify, TZ)
+                pos.check_entries(st, notify, TZ)
                 last_pos = t0
         except Exception:
             log.exception("Error en el ciclo")
