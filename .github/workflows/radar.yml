@@ -44,4 +44,5 @@ jobs:
           git config user.email "radar-bot@users.noreply.github.com"
           git add state.json
           git diff --cached --quiet || git commit -m "estado del radar [skip ci]"
+          git pull --rebase -q origin main || true
           git push
