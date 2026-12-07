@@ -16,13 +16,18 @@ Uso:
   python radar.py --once     # una pasada (GitHub Actions)
   python radar.py            # bucle continuo cada INTERVAL_MIN minutos (servidor)
   python radar.py --demo     # prueba con datos ficticios, imprime en pantalla
+  python radar.py --loop 55 --commit   # GitHub Actions: comandos cada 1 min, posiciones cada 5,
+                                       # escaneo completo cada SCAN_EVERY_MIN; guarda estado cifrado
 """
 import argparse
+import base64
+import hashlib
 import html
 import json
 import logging
 import math
 import os
+import subprocess
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -31,6 +36,8 @@ from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import requests
+
+import positions as pos
 
 log = logging.getLogger("radar")
 
@@ -62,7 +69,10 @@ MAX_ALERTS_PER_RUN = int(os.getenv("MAX_ALERTS_PER_RUN", 4))
 INTERVAL_MIN = int(os.getenv("INTERVAL_MIN", 30))         # solo para modo bucle
 DIGEST_HOURS = [int(h) for h in os.getenv("DIGEST_HOURS", "9,16").split(",") if h.strip()]
 MAX_STOCK_LOOKUPS = 25                                    # consultas a yfinance por pasada
-STATE_FILE = os.getenv("STATE_FILE", "state.json")
+STATE_FILE = os.getenv("STATE_FILE", "state.json")       # sin cifrar (solo pruebas locales)
+STATE_ENC = os.getenv("STATE_ENC", "state.enc")           # cifrado (repositorio público)
+SCAN_EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", 30))     # escaneo social completo
+POS_EVERY_MIN = int(os.getenv("POS_EVERY_MIN", 5))        # revisión de posiciones
 TZ = ZoneInfo("America/New_York")
 
 UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.2)"}
@@ -245,12 +255,30 @@ class Sources:
 
 
 # ============================ ESTADO (memoria entre pasadas) ============================
+def _fernet():
+    """Clave de cifrado derivada del token del bot (secreto de GitHub): nadie más puede leer el estado."""
+    secret = os.getenv("TELEGRAM_TOKEN_STOCKS") or os.getenv("TELEGRAM_TOKEN")
+    if not secret:
+        return None
+    from cryptography.fernet import Fernet
+    key = base64.urlsafe_b64encode(hashlib.sha256(b"radar-momentum-state|" + secret.encode()).digest())
+    return Fernet(key)
+
+
 def load_state():
-    try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            st = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        st = {}
+    st, f = None, _fernet()
+    if f and os.path.exists(STATE_ENC):
+        try:
+            with open(STATE_ENC, "rb") as fh:
+                st = json.loads(f.decrypt(fh.read()))
+        except Exception as e:
+            log.error("No se pudo descifrar el estado (%s): empiezo de cero", type(e).__name__)
+    if st is None:
+        try:
+            with open(STATE_FILE, encoding="utf-8") as fh:
+                st = json.load(fh)
+        except (FileNotFoundError, json.JSONDecodeError):
+            st = {}
     st.setdefault("runs", 0)
     st.setdefault("tickers", {})   # "stock:GME" -> {last_mentions, last_ts, last_alert, last_alert_score}
     st.setdefault("last_digest", "")
@@ -262,8 +290,16 @@ def save_state(st):
     now = time.time()
     st["tickers"] = {k: v for k, v in st["tickers"].items()
                      if now - max(v.get("last_ts", 0), v.get("last_alert", 0)) < 7 * 86400}
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(st, f, indent=1, sort_keys=True)
+    data = json.dumps(st, indent=1, sort_keys=True, ensure_ascii=False)
+    f = _fernet()
+    if f:
+        with open(STATE_ENC, "wb") as fh:
+            fh.write(f.encrypt(data.encode()))
+        if os.path.exists(STATE_FILE):
+            os.remove(STATE_FILE)   # el estado sin cifrar ya no se guarda en el repositorio
+    else:
+        with open(STATE_FILE, "w", encoding="utf-8") as fh:
+            fh.write(data)
 
 
 # ============================ SCORING ============================
@@ -499,6 +535,9 @@ def run_once(src, st, notify, now=None):
     now = now or time.time()
     stocks_rows = src.apewisdom("all-stocks")
     crypto_rows = src.apewisdom("all-crypto")
+    src.mentions = {mk: {str(r.get("ticker", "")).upper().replace(".X", ""): int(num(r.get("mentions")) or 0)
+                         for r in rows} for mk, rows in (("stock", stocks_rows), ("crypto", crypto_rows))
+                    if rows} or None
     st_stocks, st_cryptos = src.stocktwits_trending()
     cg_markets, cg_trending = src.coingecko()
 
@@ -599,7 +638,8 @@ def run_once(src, st, notify, now=None):
     # 5b) Autoprueba de Claude: en corridas manuales sin alertas, analiza el mejor candidato
     # y lo deja en el log (no envía nada a Telegram)
     if (sent == 0 and scored and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and os.getenv("ANTHROPIC_API_KEY")):
+            and os.getenv("ANTHROPIC_API_KEY") and not getattr(src, "selftest_done", False)):
+        src.selftest_done = True
         top = max(scored, key=lambda x: x["score"])
         top["news"] = src.news(top)
         top["ai"] = src.ai_summary(top, top["news"])
@@ -703,6 +743,8 @@ def main():
     ap = argparse.ArgumentParser(description="Radar de Momentum Social")
     ap.add_argument("--once", action="store_true", help="una sola pasada")
     ap.add_argument("--demo", action="store_true", help="datos ficticios, sin enviar nada")
+    ap.add_argument("--loop", type=float, default=0, help="minutos que dura el bucle (0 = infinito)")
+    ap.add_argument("--commit", action="store_true", help="guardar estado con git (GitHub Actions)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO if a.verbose or not a.demo else logging.WARNING,
@@ -716,18 +758,69 @@ def main():
         return
 
     src, notify = Sources(), telegram_notifiers()
-    while True:
+    tokens = {"stock": os.getenv("TELEGRAM_TOKEN_STOCKS") or os.getenv("TELEGRAM_TOKEN"),
+              "crypto": os.getenv("TELEGRAM_TOKEN_CRYPTO") or os.getenv("TELEGRAM_TOKEN")}
+    chat = os.getenv("TELEGRAM_CHAT_ID")
+
+    if a.once:
         st = load_state()
-        src.status = {}
         try:
             run_once(src, st, notify)
+            pos.process_commands(st, tokens, chat, notify, TZ)
+            pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
         except Exception:
             log.exception("Error en la pasada")
         save_state(st)
-        if a.once:
-            break
-        time.sleep(INTERVAL_MIN * 60)
+        return
 
+    # Bucle: comandos cada minuto, posiciones cada POS_EVERY_MIN, escaneo cada SCAN_EVERY_MIN
+    start = time.time()
+    end = start + (a.loop or 10 ** 9) * 60
+    st = load_state()
+    last_pos, last_saved = 0.0, json.dumps(st, sort_keys=True)
+    last_keys, last_commit = sorted(st.get("positions", {})), time.time()
+    while True:
+        t0 = time.time()
+        try:
+            pos.process_commands(st, tokens, chat, notify, TZ)
+            if t0 - st.get("last_scan", 0) >= SCAN_EVERY_MIN * 60 - 30:
+                src.status = {}
+                run_once(src, st, notify, now=t0)
+                st["last_scan"] = int(t0)
+                pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
+                last_pos = t0
+            elif st.get("positions") and t0 - last_pos >= POS_EVERY_MIN * 60 - 5:
+                pos.check_positions(st, notify, TZ)
+                last_pos = t0
+        except Exception:
+            log.exception("Error en el ciclo")
+        now_json = json.dumps(st, sort_keys=True)
+        finishing = time.time() + 60 >= end
+        pos_keys = sorted(st.get("positions", {}))
+        if now_json != last_saved and (finishing or pos_keys != last_keys
+                                        or time.time() - last_commit >= 300):
+            save_state(st)
+            if a.commit:
+                git_commit()
+            last_saved, last_keys, last_commit = json.dumps(st, sort_keys=True), pos_keys, time.time()
+        if finishing:
+            break
+        time.sleep(max(5, 60 - (time.time() - t0)))
+
+
+def git_commit():
+    """Guarda el estado cifrado en el repositorio (GitHub Actions)."""
+    for path in (STATE_ENC, STATE_FILE):
+        subprocess.run(["git", "add", "-A", "--", path], capture_output=True)
+    cmds = [["git", "commit", "-q", "-m", "estado del radar [skip ci]"],
+            ["git", "pull", "-q", "--rebase", "origin", "main"],
+            ["git", "push", "-q"]]
+    for c in cmds:
+        r = subprocess.run(c, capture_output=True, text=True)
+        if r.returncode and c[1] == "commit":
+            return   # nada que guardar
+        if r.returncode:
+            log.warning("git %s falló: %s", c[1], (r.stderr or r.stdout)[-200:])
 
 if __name__ == "__main__":
     main()
