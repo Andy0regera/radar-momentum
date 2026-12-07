@@ -189,6 +189,61 @@ class Sources:
             log.info("news %s: %s", c["sym"], e)
         return items
 
+    def entry_verdict(self, w, data, news):
+        """Veredicto de Claude sobre una señal de entrada: dict {veredicto, razon, plan} o None."""
+        if not os.getenv("ANTHROPIC_API_KEY"):
+            return None
+        system = (
+            "Eres un trader profesional que revisa señales de entrada de un radar de momentum para un day trader "
+            "hispanohablante que usa Smart Money Concepts. Recibes el checklist técnico de velas de 5 minutos, "
+            "el contexto social y los titulares recientes. Decide UNA opción:\n"
+            "- \"Entrada válida\": volumen real + estructura confirmada, precio no muy estirado sobre el VWAP "
+            "(< 2.5 ATR) y hay un catalizador creíble o hype en etapa temprana.\n"
+            "- \"Esperar\": la idea es buena pero falta algo (precio estirado, sin catalizador claro, noticia dudosa "
+            "o contradictoria); di qué nivel o confirmación esperar (retroceso al VWAP o al máximo roto).\n"
+            "- \"Tarde\": el movimiento ya ocurrió (subida grande hoy, noticia vieja ya descontada, hype avanzado).\n"
+            "Usa SOLO los datos dados, no inventes noticias ni cifras. No digas compra/vende ni des consejo financiero. "
+            'Responde SOLO con JSON: {"veredicto": "Entrada válida"|"Esperar"|"Tarde", '
+            '"razon": "1 frase", "plan": "1 frase: qué confirmar o dónde se invalida"}'
+        )
+        payload = {"ticker": w["sym"], "tipo": "acción" if w["market"] == "stock" else "crypto",
+                   "nombre": w.get("name"), "etapa_social": w.get("stage"), "score_radar": w.get("score"),
+                   "tecnico": data,
+                   "titulares": [{"titulo": n["title"], "fuente": n["source"],
+                                  "horas": round(n["age_h"]) if n["age_h"] is not None else None} for n in news]}
+        text = self._claude(system, payload, 400)
+        if not text:
+            return None
+        t = text.strip()
+        i, j = t.find("{"), t.rfind("}")
+        try:
+            d = json.loads(t[i:j + 1])
+        except (ValueError, TypeError):
+            return None
+        v = str(d.get("veredicto", "")).strip()
+        if v not in ("Entrada válida", "Esperar", "Tarde"):
+            return None
+        return {"veredicto": v, "razon": str(d.get("razon", ""))[:300], "plan": str(d.get("plan", ""))[:250]}
+
+    def _claude(self, system, payload, max_tokens):
+        try:
+            r = requests.post("https://api.anthropic.com/v1/messages", timeout=40, headers={
+                "x-api-key": os.getenv("ANTHROPIC_API_KEY"), "anthropic-version": "2023-06-01",
+                "content-type": "application/json"},
+                json={"model": ANTHROPIC_MODEL, "max_tokens": max_tokens, "system": system,
+                      "thinking": {"type": "disabled"},
+                      "messages": [{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]})
+            if not r.ok:
+                self.status["Claude"] = f"ERROR {r.status_code}"
+                log.warning("Claude %s: %s", r.status_code, r.text[:200])
+                return None
+            text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+            self.status["Claude"] = "OK" if text.strip() else "VACÍO"
+            return text
+        except Exception as e:
+            self.status["Claude"] = f"ERROR: {type(e).__name__}"
+            return None
+
     def ai_summary(self, c, news):
         """Resumen en español con Claude. Devuelve dict o None si no hay clave o falla."""
         key = os.getenv("ANTHROPIC_API_KEY")
@@ -644,6 +699,12 @@ def run_once(src, st, notify, now=None):
         top["news"] = src.news(top)
         top["ai"] = src.ai_summary(top, top["news"])
         log.info("Autoprueba Claude con %s: %s", top["sym"], top["ai"])
+        v = src.entry_verdict({"sym": top["sym"], "market": top["market"], "name": top.get("name"),
+                               "stage": top["stage"], "score": top["score"]},
+                              {"prueba": True, "rvol": 3.4, "atr_sobre_vwap": 1.2,
+                               "condiciones": {"Volumen": True, "Ruptura de estructura": True, "Sobre VWAP": True}},
+                              top["news"])
+        log.info("Autoprueba veredicto con %s: %s", top["sym"], v)
 
     # 6) Resumen programado (uno por mercado)
     # GitHub a veces se salta corridas: el resumen sale en la primera corrida
@@ -762,13 +823,17 @@ def main():
               "crypto": os.getenv("TELEGRAM_TOKEN_CRYPTO") or os.getenv("TELEGRAM_TOKEN")}
     chat = os.getenv("TELEGRAM_CHAT_ID")
 
+    def judge(w, data):
+        news = src.news({"sym": w["sym"], "market": w["market"], "name": w.get("name")})
+        return src.entry_verdict(w, data, news), news
+
     if a.once:
         st = load_state()
         try:
             pos.update_watchlist(st, run_once(src, st, notify))
             pos.process_commands(st, tokens, chat, notify, TZ)
             pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
-            pos.check_entries(st, notify, TZ)
+            pos.check_entries(st, notify, TZ, judge=judge)
         except Exception:
             log.exception("Error en la pasada")
         save_state(st)
@@ -789,11 +854,11 @@ def main():
                 pos.update_watchlist(st, run_once(src, st, notify, now=t0) or [], t0)
                 st["last_scan"] = int(t0)
                 pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
-                pos.check_entries(st, notify, TZ)
+                pos.check_entries(st, notify, TZ, judge=judge)
                 last_pos = t0
             elif (st.get("positions") or st.get("watch")) and t0 - last_pos >= POS_EVERY_MIN * 60 - 5:
                 pos.check_positions(st, notify, TZ)
-                pos.check_entries(st, notify, TZ)
+                pos.check_entries(st, notify, TZ, judge=judge)
                 last_pos = t0
         except Exception:
             log.exception("Error en el ciclo")
