@@ -2,11 +2,15 @@ name: Radar de Momentum
 
 on:
   schedule:
-    - cron: "13,43 * * * *"   # cada 30 min, en minutos poco usados (GitHub retrasa los de :00 y :30)
+    - cron: "13,43 * * * *"   # arranca un turno; cada turno dura ~55 min y el siguiente espera en cola
   workflow_dispatch:          # botón "Run workflow" para probarlo a mano
+    inputs:
+      minutos:
+        description: "Minutos que dura el turno"
+        default: "55"
 
 permissions:
-  contents: write             # para guardar state.json (la memoria del radar)
+  contents: write             # para guardar state.enc (memoria cifrada del radar)
 
 concurrency:
   group: radar
@@ -15,7 +19,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +31,12 @@ jobs:
       - name: Instalar dependencias
         run: pip install -r requirements.txt
 
-      - name: Ejecutar radar
+      - name: Configurar git
+        run: |
+          git config user.name "radar-bot"
+          git config user.email "radar-bot@users.noreply.github.com"
+
+      - name: Ejecutar radar (comandos 1 min · posiciones 5 min · escaneo 30 min)
         env:
           TELEGRAM_TOKEN_STOCKS: ${{ secrets.TELEGRAM_TOKEN_STOCKS }}
           TELEGRAM_TOKEN_CRYPTO: ${{ secrets.TELEGRAM_TOKEN_CRYPTO }}
@@ -36,13 +45,4 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ALERT_THRESHOLD: ${{ vars.ALERT_THRESHOLD || '65' }}
           MIN_MENTIONS: ${{ vars.MIN_MENTIONS || '15' }}
-        run: python radar.py --once
-
-      - name: Guardar memoria del radar
-        run: |
-          git config user.name "radar-bot"
-          git config user.email "radar-bot@users.noreply.github.com"
-          git add state.json
-          git diff --cached --quiet || git commit -m "estado del radar [skip ci]"
-          git pull --rebase -q origin main || true
-          git push
+        run: python radar.py --loop ${{ inputs.minutos || '55' }} --commit
