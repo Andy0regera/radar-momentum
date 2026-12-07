@@ -24,7 +24,10 @@ import logging
 import math
 import os
 import time
-from datetime import datetime
+import urllib.parse
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 import requests
@@ -62,7 +65,13 @@ MAX_STOCK_LOOKUPS = 25                                    # consultas a yfinance
 STATE_FILE = os.getenv("STATE_FILE", "state.json")
 TZ = ZoneInfo("America/New_York")
 
-UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.1)"}
+UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.2)"}
+
+# Fase 2: noticias + resumen con IA (Claude). Sin ANTHROPIC_API_KEY solo se muestran titulares.
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+NEWS_MAX = 5            # titulares que se le pasan a la IA
+NEWS_SHOW = 3           # titulares que se muestran en la alerta
+NEWS_MAX_AGE_H = 48     # solo noticias recientes
 
 
 # ============================ FUENTES DE DATOS ============================
@@ -134,6 +143,83 @@ class Sources:
             add(self._get("CoinGecko markets (trending)", f"{base}/coins/markets",
                           params={**params, "ids": ",".join(i for i in ids if i)}, headers=headers))
         return markets, trending
+
+    def news(self, c):
+        """Titulares recientes (Google News RSS, gratis y sin clave)."""
+        name = str(c.get("name") or "").strip()
+        if c["market"] == "stock":
+            q = f'"{c["sym"]}" stock' + (f' OR "{name}"' if name and len(name) > 3 else "")
+        else:
+            q = f'"{name}" crypto' if name else f'"{c["sym"]}" crypto'
+        url = ("https://news.google.com/rss/search?q=" + urllib.parse.quote(q + " when:2d")
+               + "&hl=en-US&gl=US&ceid=US:en")
+        items = []
+        try:
+            r = self.s.get(url, timeout=15)
+            r.raise_for_status()
+            now = datetime.now(timezone.utc)
+            for it in ET.fromstring(r.content).iter("item"):
+                title = (it.findtext("title") or "").strip()
+                src = (it.findtext("source") or "").strip()
+                if src and title.endswith(" - " + src):
+                    title = title[: -len(" - " + src)]
+                try:
+                    age_h = (now - parsedate_to_datetime(it.findtext("pubDate"))).total_seconds() / 3600
+                except Exception:
+                    age_h = None
+                if age_h is not None and age_h > NEWS_MAX_AGE_H:
+                    continue
+                items.append({"title": title, "source": src, "age_h": age_h,
+                              "link": (it.findtext("link") or "").strip()})
+                if len(items) >= NEWS_MAX:
+                    break
+            self.status["Google News"] = "OK"
+        except Exception as e:
+            self.status["Google News"] = f"ERROR: {type(e).__name__}"
+            log.info("news %s: %s", c["sym"], e)
+        return items
+
+    def ai_summary(self, c, news):
+        """Resumen en español con Claude. Devuelve dict o None si no hay clave o falla."""
+        key = os.getenv("ANTHROPIC_API_KEY")
+        if not key:
+            return None
+        m = c.get("m") or {}
+        datos = {
+            "ticker": c["sym"], "tipo": "acción" if c["market"] == "stock" else "crypto",
+            "nombre": c.get("name"), "etapa": c["stage"], "score": c["score"],
+            "menciones_24h": c["mentions"], "menciones_ayer": c["row"].get("mentions_24h_ago"),
+            "fuente_social": "CoinGecko trending" if c["row"].get("source") == "cg_trending" else "Reddit/4chan",
+            "stocktwits_trending": c.get("st"), "mercado": {k: m.get(k) for k in
+                ("price", "chg", "rvol", "chg1h", "chg24", "mcap", "turnover") if k in m},
+            "banderas_riesgo": c["flags"],
+            "titulares": [{"titulo": n["title"], "fuente": n["source"],
+                           "horas": round(n["age_h"]) if n["age_h"] is not None else None} for n in news],
+        }
+        system = (
+            "Eres analista de un radar de momentum para un day trader hispanohablante. "
+            "Con los datos y titulares que recibes explica en español claro POR QUÉ se habla de este ticker. "
+            "Usa SOLO la información dada; si los titulares no explican el movimiento, dilo. No inventes cifras ni noticias. "
+            "No des consejo financiero ni digas compra/vende. Responde SOLO con JSON válido: "
+            '{"causa": "Resultados"|"Noticia"|"Hype"|"Pánico"|"Sin causa clara", '
+            '"resumen": "máx. 2 frases", "ojo": "1 frase con el principal riesgo o lo que hay que confirmar"}'
+        )
+        try:
+            r = requests.post("https://api.anthropic.com/v1/messages", timeout=40, headers={
+                "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                json={"model": ANTHROPIC_MODEL, "max_tokens": 350, "system": system,
+                      "messages": [{"role": "user", "content": json.dumps(datos, ensure_ascii=False)}]})
+            if not r.ok:
+                self.status["Claude"] = f"ERROR {r.status_code}: {r.text[:120]}"
+                log.warning("Claude %s: %s", r.status_code, r.text[:300])
+                return None
+            text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
+            self.status["Claude"] = "OK"
+            return parse_ai(text)
+        except Exception as e:
+            self.status["Claude"] = f"ERROR: {type(e).__name__}"
+            log.warning("Claude: %s", e)
+            return None
 
     def stock_metrics(self, sym):
         try:
@@ -278,6 +364,54 @@ def price_fmt(p):
     return f"${p:,.2f}" if p >= 1 else "$" + f"{p:.10f}".rstrip("0")
 
 
+CAUSA_ICON = {"Resultados": "📊", "Noticia": "📰", "Hype": "🔥", "Pánico": "😨", "Sin causa clara": "❓"}
+
+
+def parse_ai(text):
+    """Extrae el JSON de la respuesta de la IA; si no es JSON, usa el texto tal cual."""
+    t = text.strip()
+    i, j = t.find("{"), t.rfind("}")
+    if i != -1 and j > i:
+        try:
+            d = json.loads(t[i:j + 1])
+            causa = str(d.get("causa", "Sin causa clara"))
+            if causa not in CAUSA_ICON:
+                causa = "Sin causa clara"
+            return {"causa": causa, "resumen": str(d.get("resumen", ""))[:400],
+                    "ojo": str(d.get("ojo", ""))[:250]}
+        except (ValueError, AttributeError):
+            pass
+    return {"causa": "Sin causa clara", "resumen": t[:400], "ojo": ""} if t else None
+
+
+def fmt_age(h):
+    if h is None:
+        return ""
+    return f"hace {max(1, round(h))}h" if h < 24 else f"hace {round(h / 24)}d"
+
+
+def format_context(c):
+    """Bloque de Fase 2: por qué se mueve (IA) + titulares."""
+    e = html.escape
+    L = []
+    ai, news = c.get("ai"), c.get("news") or []
+    if ai:
+        L += ["", f"🧠 <b>Por qué se mueve:</b> {CAUSA_ICON.get(ai['causa'], '❓')} {e(ai['causa'])}",
+              e(ai["resumen"])]
+        if ai.get("ojo"):
+            L.append(f"👀 <i>{e(ai['ojo'])}</i>")
+    if news:
+        L += ["", "📰 <b>Titulares:</b>"]
+        for n in news[:NEWS_SHOW]:
+            meta = " · ".join(x for x in (n["source"], fmt_age(n["age_h"])) if x)
+            title = e(n["title"][:120])
+            title = f'<a href="{e(n["link"])}">{title}</a>' if n.get("link") else title
+            L.append(f"• {title}" + (f" <i>({e(meta)})</i>" if meta else ""))
+    elif ai is None:
+        L += ["", "📰 <i>Sin noticias recientes: el movimiento puede ser puro hype o ruido.</i>"]
+    return L
+
+
 def format_alert(c):
     e = html.escape
     tipo = "Acción" if c["market"] == "stock" else "Crypto"
@@ -304,7 +438,9 @@ def format_alert(c):
                  f"MCap {money(m['mcap'])} · Vol/MCap {m.get('turnover', 0):.0%}")
     for f in c["flags"]:
         L.append(f"⚠️ {e(f)}")
+    L += format_context(c)
     p = c["parts"]
+    L.append("")
     L.append(f"🔎 Desglose: social {p['social']}/50 · cruce {p['cruce']}/15 · mercado {p['mercado']}/35")
     L.append("")
     L.append("<i>Señal automática, no es consejo financiero. Confirma en el gráfico antes de entrar.</i>")
@@ -446,6 +582,8 @@ def run_once(src, st, notify, now=None):
                 continue
             if recent and c["score"] >= 100 and t.get("last_alert_score", 0) >= 85:
                 continue   # ya avisado en lo más alto: no repetir
+            c["news"] = src.news(c)
+            c["ai"] = src.ai_summary(c, c["news"])
             notify[mk](format_alert(c))
             t["last_alert"], t["last_alert_score"] = int(now), c["score"]
             sent_mk += 1
@@ -513,6 +651,16 @@ class DemoSources(Sources):
             {"rank": 1, "ticker": "BTC", "name": "Bitcoin", "mentions": 900, "upvotes": 7000,
              "rank_24h_ago": 1, "mentions_24h_ago": 950},
         ]
+
+    def news(self, c):
+        return [{"title": f"{c['sym']} jumps as traders pile in after strong guidance", "source": "Reuters",
+                 "age_h": 3, "link": "https://example.com/1"},
+                {"title": f"Retail chatter around {c['sym']} surges on social media", "source": "CNBC",
+                 "age_h": 9, "link": ""}]
+
+    def ai_summary(self, c, news):
+        return parse_ai('{"causa": "Noticia", "resumen": "Sube tras una guía de ventas mejor de lo esperado y '
+                        'mucha conversación retail.", "ojo": "Confirma que el volumen se mantenga en la apertura."}')
 
     def stocktwits_trending(self):
         self.status["StockTwits"] = "DEMO"
