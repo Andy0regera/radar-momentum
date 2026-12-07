@@ -16,9 +16,15 @@ Señales que envía (no es consejo financiero):
 IMPORTANTE: el repositorio es público; aquí nunca se escribe en el log el ticker ni precios de posiciones.
 """
 import logging
+import math
 import re
 import time
 from datetime import datetime
+
+try:
+    import charts
+except Exception:          # matplotlib no instalado: sin gráficos
+    charts = None
 
 import requests
 
@@ -31,6 +37,8 @@ ATR_MULT_STOP = 2.5
 REPEAT_COOLDOWN = 3600                        # señales naranjas: máx. 1 por hora cada una
 STALE_S = 25 * 60                             # datos más viejos que esto = mercado cerrado
 DISCLAIMER = "<i>Señal automática, no es consejo financiero.</i>"
+DEFAULT_RISK_PCT = 1.0        # % del capital que se arriesga por operación
+DEFAULT_DAILY_MAX_R = 3.0     # pérdida diaria máxima (en R) antes de pausar las entradas
 
 HELP = (
     "🤖 <b>Comandos del radar</b>\n\n"
@@ -41,11 +49,13 @@ HELP = (
     "<code>/vendi GME 27.10</code> cierra la posición (precio opcional)\n"
     "<code>/posiciones</code> ver posiciones abiertas\n"
     "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
-    "<code>/lista</code> tickers vigilados para entrada\n\n"
+    "<code>/lista</code> tickers vigilados para entrada\n"
+    "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
+    "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n\n"
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
     "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
-MENU_VERSION = 2
+MENU_VERSION = 3
 BOT_COMMANDS = [
     {"command": "compre", "description": "Registrar compra: /compre GME 25.40 [stop]"},
     {"command": "vendi", "description": "Cerrar posición: /vendi GME [precio]"},
@@ -54,6 +64,10 @@ BOT_COMMANDS = [
     {"command": "lista", "description": "Tickers vigilados para entrada"},
     {"command": "vigilar", "description": "Vigilar entrada: /vigilar GME"},
     {"command": "novigilar", "description": "Dejar de vigilar: /novigilar GME"},
+    {"command": "capital", "description": "Tu capital: /capital 500"},
+    {"command": "riesgo", "description": "% de riesgo por operación: /riesgo 1"},
+    {"command": "limite", "description": "Pérdida diaria máx. en R: /limite 3"},
+    {"command": "config", "description": "Ver capital, riesgo y resultado de hoy"},
     {"command": "ayuda", "description": "Ayuda"},
 ]
 
@@ -153,7 +167,7 @@ def parse_num(s):
 
 # ============================ COMANDOS DE TELEGRAM ============================
 CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start|"
-                    r"vigilar|novigilar|lista)"
+                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config)"
                     r"(?:@\w+)?\b\s*(.*)$", re.I | re.S)
 
 
@@ -192,6 +206,79 @@ def process_commands(st, tokens, chat_id, send, tz, get_bars_fn=get_bars):
     return changed
 
 
+def size_line(st, market, price, stop):
+    """Cuánto comprar para arriesgar solo el % configurado si toca el stop."""
+    cfg = st.get("config") or {}
+    cap = cfg.get("capital")
+    if not cap:
+        return "💼 Configura tu capital con <code>/capital 500</code> y te digo cuánto comprar."
+    pct = cfg.get("riesgo", DEFAULT_RISK_PCT)
+    risk_usd = cap * pct / 100
+    per_unit = price - stop
+    if per_unit <= 0:
+        return ""
+    qty = risk_usd / per_unit
+    capped = qty * price > cap
+    if capped:
+        qty = cap / price
+    if market == "stock":
+        whole = math.floor(qty)
+        if whole >= 1:
+            qty_txt = f"{whole} {'acciones' if whole > 1 else 'acción'}"
+            qty = whole
+        else:
+            qty_txt = f"{qty:.3f} acciones (fraccionadas)"
+    else:
+        qty_txt = f"{qty:.6g} unidades"
+    cost = qty * price
+    real_risk = qty * per_unit
+    txt = (f"💼 Tamaño: <b>{qty_txt}</b> (~${cost:,.2f}, {cost / cap * 100:.0f}% del capital) · "
+           f"si toca el stop pierdes ~${real_risk:,.2f} ({real_risk / cap * 100:.1f}%)")
+    if capped:
+        txt += " · limitado por tu capital"
+    return txt
+
+
+def today_r(st, tz, now=None):
+    now = now or time.time()
+    day = datetime.fromtimestamp(now, tz).date()
+    return round(sum(c.get("r", 0) for c in st.get("closed", [])
+                     if datetime.fromtimestamp(c["ts"], tz).date() == day), 2)
+
+
+def daily_halted(st, tz, now=None):
+    lim = (st.get("config") or {}).get("limite", DEFAULT_DAILY_MAX_R)
+    return bool(lim) and today_r(st, tz, now) <= -abs(lim)
+
+
+def handle_config_command(st, cmd, args, tz):
+    cfg = st.setdefault("config", {})
+    if cmd == "config":
+        cap = cfg.get("capital")
+        lim = cfg.get("limite", DEFAULT_DAILY_MAX_R)
+        r = today_r(st, tz)
+        return ("⚙️ <b>Tus ajustes</b>\n"
+                f"Capital: {'$' + format(cap, ',.2f') if cap else 'sin configurar (/capital 500)'}\n"
+                f"Riesgo por operación: {cfg.get('riesgo', DEFAULT_RISK_PCT)}%"
+                + (f" (~${cap * cfg.get('riesgo', DEFAULT_RISK_PCT) / 100:,.2f})" if cap else "") + "\n"
+                f"Pérdida diaria máx.: {lim}R\n"
+                f"Resultado de hoy: {r:+.1f}R" + (" · ⛔ entradas en pausa" if daily_halted(st, tz) else ""))
+    val = parse_num(args[0]) if args else None
+    if val is None:
+        return {"capital": "Ejemplo: <code>/capital 500</code>", "riesgo": "Ejemplo: <code>/riesgo 1</code> (1% por operación)"}.get(
+            cmd, "Ejemplo: <code>/limite 3</code> (pausa las entradas al perder 3R en el día; 0 = sin límite)")
+    if cmd == "capital":
+        cfg["capital"] = val
+        return f"💼 Capital guardado: ${val:,.2f}. Cada señal te dirá cuánto comprar."
+    if cmd == "riesgo":
+        if val > 5:
+            return "⚠️ Más de 5% por operación es muy agresivo. Usa un valor entre 0.5 y 2."
+        cfg["riesgo"] = val
+        return f"🎚️ Riesgo por operación: {val}%" + (f" (~${cfg['capital'] * val / 100:,.2f})" if cfg.get("capital") else "")
+    cfg["limite"] = val
+    return f"⛔ Pérdida diaria máxima: {val}R. Al llegar ahí pauso las señales de entrada hasta mañana."
+
+
 def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
     m = CMD_RE.match(text)
     if not m:
@@ -202,6 +289,8 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
         return HELP
     if cmd in ("vigilar", "novigilar", "lista"):
         return handle_watch_command(st, market, cmd, args, ts)
+    if cmd in ("capital", "riesgo", "limite", "límite", "config"):
+        return handle_config_command(st, "limite" if cmd == "límite" else cmd, args, tz)
     if cmd in ("posiciones", "pos"):
         mine = {k: p for k, p in positions.items() if p["market"] == market}
         if not mine:
@@ -244,7 +333,8 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
         return (f"✅ <b>Posición registrada: ${sym}</b>{' (reemplaza la anterior)' if replaced else ''}\n"
                 f"Entrada {pfmt(entry)} · Stop {pfmt(stop)}{' (automático)' if auto else ''} "
                 f"(−{(1 - stop / entry) * 100:.1f}%)\n"
-                f"🎯 +1R = {pfmt(entry + (entry - stop))} · +2R = {pfmt(entry + 2 * (entry - stop))}\n\n"
+                f"🎯 +1R = {pfmt(entry + (entry - stop))} · +2R = {pfmt(entry + 2 * (entry - stop))}\n"
+                f"{size_line(st, market, entry, stop)}\n\n"
                 "La vigilo cada 5 min y te aviso cuándo asegurar o salir.")
 
     p = positions.get(key)
@@ -272,8 +362,13 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
     hist = st.setdefault("closed", [])
     hist.append({"sym": sym, "market": market, "pl": round(pl, 2), "r": round(r, 2), "ts": int(time.time())})
     st["closed"] = hist[-50:]
-    return (f"{'💰' if pl >= 0 else '📉'} <b>Posición cerrada: ${sym}</b>\n"
-            f"Entrada {pfmt(p['entry'])} → salida {pfmt(price)} · <b>{pl:+.1f}% ({r:+.1f}R)</b>")
+    msg = (f"{'💰' if pl >= 0 else '📉'} <b>Posición cerrada: ${sym}</b>\n"
+           f"Entrada {pfmt(p['entry'])} → salida {pfmt(price)} · <b>{pl:+.1f}% ({r:+.1f}R)</b>\n"
+           f"Hoy llevas {today_r(st, tz):+.1f}R")
+    if daily_halted(st, tz):
+        msg += ("\n\n⛔ <b>Llegaste a tu pérdida diaria máxima.</b> Pauso las señales de entrada hasta mañana. "
+                "Proteger la cuenta hoy es lo que te deja operar mañana.")
+    return msg
 
 
 # ============================ SEÑALES DE SALIDA ============================
@@ -362,6 +457,18 @@ def evaluate(p, bars, now, tz, mentions=None):
     return out
 
 
+def send_chart(send_fn, bars, tz, title, levels, reply_to=None):
+    photo = getattr(send_fn, "photo", None)
+    if not photo or not charts:
+        return
+    try:
+        png = charts.render(bars, tz, title, levels)
+        if png:
+            photo(png, reply_to=reply_to)
+    except Exception as e:
+        log.info("gráfico no disponible (%s)", type(e).__name__)
+
+
 def check_positions(st, send, tz, mentions_by_market=None, now=None, get_bars_fn=get_bars):
     """Revisa todas las posiciones y envía señales. Devuelve número de avisos."""
     now = now or time.time()
@@ -373,8 +480,12 @@ def check_positions(st, send, tz, mentions_by_market=None, now=None, get_bars_fn
         ment = mentions_by_market.get(p["market"], {}).get(p["sym"], 0) if mentions_by_market else None
         signals = evaluate(p, bars, now, tz, ment)
         for code, text in signals:
-            send[p["market"]](f"<b>${p['sym']}</b> · {pos_line(p, p.get('last_price'))}\n\n{text}\n\n{DISCLAIMER}")
+            mid = send[p["market"]](f"<b>${p['sym']}</b> · {pos_line(p, p.get('last_price'))}\n\n{text}\n\n{DISCLAIMER}")
             n += 1
+        if signals:
+            send_chart(send[p["market"]], bars, tz, f"${p['sym']} · tu posición (5m)",
+                       [(p["entry"] + 2 * p["risk"], "+2R", "#2ecc71"), (p["entry"] + p["risk"], "+1R", "#7bd88f"),
+                        (p["entry"], "Entrada", "#58a6ff"), (p["stop"], "Stop", "#ef5350")], reply_to=mid)
     log.info("Posiciones revisadas: %d, avisos: %d", len(st.get("positions", {})), n)
     return n
 
@@ -470,7 +581,7 @@ def evaluate_entry(w, bars, now, tz):
          f"Precio {pfmt(price)} · {n}/5 condiciones", ""]
     L += [f"{'✅' if ok else '▫️'} {name}: {info}" for name, ok, info in checks]
     L += ["", f"🛡️ Stop sugerido {pfmt(stop)} (−{R / price * 100:.1f}%, bajo el último mínimo)",
-          f"🎯 +1R {pfmt(price + R)} · +2R {pfmt(price + 2 * R)}"]
+          f"🎯 +1R {pfmt(price + R)} · +2R {pfmt(price + 2 * R)}", "{SIZE}"]
     if extension > 2.5:
         L.append(f"⚠️ Ya está {extension:.1f} ATR sobre el VWAP: mejor esperar un retroceso.")
     L += ["", "Si entras, regístrala para que la vigile:",
@@ -480,7 +591,9 @@ def evaluate_entry(w, bars, now, tz):
     data = {"n": n, "rvol": round(rvol, 1), "precio": price, "stop": stop, "vwap": vw,
             "atr_sobre_vwap": round(extension, 1), "max_1h_roto": hi12,
             "cambio_hoy_pct": round((price / first["o"] - 1) * 100, 1) if first["o"] else None,
-            "condiciones": {name: ok for name, ok, _ in checks}}
+            "condiciones": {name: ok for name, ok, _ in checks},
+            "_levels": [(price + 2 * R, "+2R", "#2ecc71"), (price + R, "+1R", "#7bd88f"), (price, "Entrada", "#58a6ff"),
+                        (stop, "Stop", "#ef5350"), (hi12, "Máx. 1h", "#a371f7")]}
     return "\n".join(L), data
 
 
@@ -508,12 +621,18 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
     """judge(w, data) -> (veredicto dict o None, titulares). Si dice "Tarde" no se envía."""
     now = now or time.time()
     sent = late = 0
+    if daily_halted(st, tz, now):
+        log.info("Entradas en pausa por pérdida diaria máxima")
+        return 0
     for key, w in list(st.get("watch", {}).items()):
         if w.get("bad") or key in st.get("positions", {}) or now - w.get("last_entry", 0) < ENTRY_COOLDOWN:
             continue
-        res = evaluate_entry(w, get_bars_fn(w["sym"], w["market"]), now, tz)
+        bars = get_bars_fn(w["sym"], w["market"])
+        res = evaluate_entry(w, bars, now, tz)
         if res:
             text, data = res
+            levels = data.pop("_levels", [])
+            text = text.replace("{SIZE}", size_line(st, w["market"], data["precio"], data["stop"]))
             w["last_entry"] = int(now)
             if judge:
                 try:
@@ -526,7 +645,8 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                     continue   # Claude considera que ya llegó tarde: no molestar
                 if v:
                     text = add_verdict(text, v, news)
-            send[w["market"]](text)
+            mid = send[w["market"]](text)
+            send_chart(send[w["market"]], bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
             sent += 1
     log.info("Entradas: %d vigiladas, %d señales, %d descartadas por tarde",
              len(st.get("watch", {})), sent, late)
