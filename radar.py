@@ -249,7 +249,9 @@ def score(c):
     for f in flags:
         penalty += 15 if "tarde" in f else 8
     total = int(max(0, min(100, round(s_acc + s_rank + s_x + s_mkt - penalty))))
-    if move < -5:
+    if move < -3 and ratio >= 3:
+        stage = "😨 Pánico"   # mucha conversación con el precio bajando: miedo, no hype
+    elif move < -5:
         stage = "🔻 Cayendo"
     elif move < 5:
         stage = "🟢 Temprano"
@@ -437,8 +439,8 @@ def run_once(src, st, notify, now=None):
             if c["score"] < limit or sent_mk >= MAX_ALERTS_PER_RUN:
                 break
             t = st["tickers"].setdefault(c["key"], {})
-            if c["stage"].endswith("Cayendo"):
-                continue   # radar de compra: lo que va cayendo solo aparece en el resumen
+            if c["stage"].endswith(("Cayendo", "Pánico")):
+                continue   # radar de compra: lo que cae o da pánico solo aparece en el resumen
             recent = now - t.get("last_alert", 0) < COOLDOWN_H * 3600
             if recent and c["score"] < t.get("last_alert_score", 0) + 15:
                 continue
