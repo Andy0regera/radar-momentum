@@ -843,6 +843,8 @@ def main():
     start = time.time()
     end = start + (a.loop or 10 ** 9) * 60
     st = load_state()
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        st["last_scan"] = 0   # corrida manual = escaneo inmediato (sirve de prueba)
     last_pos, last_saved = 0.0, json.dumps(st, sort_keys=True)
     last_keys, last_commit = sorted(st.get("positions", {})), time.time()
     while True:
