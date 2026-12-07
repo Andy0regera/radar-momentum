@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write             # para guardar state.enc (memoria cifrada del radar)
+  actions: write              # para encadenar el siguiente turno
 
 concurrency:
   group: radar
@@ -46,3 +47,9 @@ jobs:
           ALERT_THRESHOLD: ${{ vars.ALERT_THRESHOLD || '65' }}
           MIN_MENTIONS: ${{ vars.MIN_MENTIONS || '15' }}
         run: python radar.py --loop ${{ inputs.minutos || '55' }} --commit
+
+      - name: Encadenar el siguiente turno (no depende del reloj de GitHub)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run radar.yml --ref main
