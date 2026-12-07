@@ -850,6 +850,7 @@ def main():
             pos.process_commands(st, tokens, chat, notify, TZ)
             pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
             pos.check_entries(st, notify, TZ, judge=judge)
+            pos.check_journal(st, notify, TZ)
         except Exception:
             log.exception("Error en la pasada")
         save_state(st)
@@ -873,10 +874,12 @@ def main():
                 st["last_scan"] = int(t0)
                 pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
                 pos.check_entries(st, notify, TZ, judge=judge)
+                pos.check_journal(st, notify, TZ)
                 last_pos = t0
             elif (st.get("positions") or st.get("watch")) and t0 - last_pos >= POS_EVERY_MIN * 60 - 5:
                 pos.check_positions(st, notify, TZ)
                 pos.check_entries(st, notify, TZ, judge=judge)
+                pos.check_journal(st, notify, TZ)
                 last_pos = t0
         except Exception:
             log.exception("Error en el ciclo")
