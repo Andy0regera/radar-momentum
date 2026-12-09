@@ -49,6 +49,7 @@ HELP = (
     "<code>/vendi GME 27.10</code> cierra la posición (precio opcional)\n"
     "<code>/posiciones</code> ver posiciones abiertas\n"
     "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
+    "₿ BTC tiene seguimiento fijo en crypto (apágalo con <code>/novigilar BTC</code>)\n"
     "<code>/lista</code> tickers vigilados para entrada\n"
     "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
     "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n"
@@ -498,7 +499,8 @@ def check_positions(st, send, tz, mentions_by_market=None, now=None, get_bars_fn
 # ============================ SEÑALES DE ENTRADA (punto 2) ============================
 WATCH_MIN_SCORE = {"stock": 45, "crypto": 35}   # score mínimo del radar para vigilar la entrada
 WATCH_MAX = 12                                  # tickers vigilados a la vez
-WATCH_TTL = {"auto": 24 * 3600, "manual": 3 * 86400}
+WATCH_TTL = {"auto": 24 * 3600, "manual": 3 * 86400, "fijo": float("inf")}
+FIXED_WATCH = ("crypto:BTC",)              # seguimiento permanente aparte (se apaga con /novigilar BTC)
 ENTRY_COOLDOWN = 6 * 3600                       # una señal de entrada por ticker cada 6 h
 RVOL_MIN = 3.0                                  # volumen de 5m vs. promedio
 MAX_EXTENSION_ATR = 4.0                         # más lejos del VWAP que esto = tarde, no se avisa
@@ -509,6 +511,12 @@ def update_watchlist(st, scored, now=None):
     now = now or time.time()
     watch = st.setdefault("watch", {})
     held = set(st.get("positions", {}))
+    off = set(st.get("fijo_off", []))
+    for key in FIXED_WATCH:
+        if key not in held and key not in off:
+            mk, sym = key.split(":")
+            w = watch.setdefault(key, {"sym": sym, "market": mk, "added": int(now), "stage": "₿ seguimiento fijo"})
+            w.update(src="fijo", seen=int(now))
     for c in scored:
         mk = c["market"]
         if c["score"] < WATCH_MIN_SCORE[mk] or c["stage"].endswith(("Cayendo", "Pánico", "Avanzado")):
@@ -517,6 +525,9 @@ def update_watchlist(st, scored, now=None):
         if key in held:
             continue
         w = watch.setdefault(key, {"sym": c["sym"], "market": mk, "src": "auto", "added": int(now)})
+        if w.get("src") == "fijo":
+            w.update(score=c["score"], ref=(c.get("m") or {}).get("price") or w.get("ref"))
+            continue
         w.update(seen=int(now), score=c["score"], stage=c["stage"], name=c.get("name") or w.get("name"),
                  ref=(c.get("m") or {}).get("price") or w.get("ref"))
     # caducar y limitar
@@ -524,7 +535,7 @@ def update_watchlist(st, scored, now=None):
         if now - w.get("seen", w["added"]) > WATCH_TTL[w["src"]] or k in held:
             del watch[k]
     if len(watch) > WATCH_MAX:
-        keep = sorted(watch.items(), key=lambda kv: (kv[1]["src"] != "manual", -(kv[1].get("score") or 0)))[:WATCH_MAX]
+        keep = sorted(watch.items(), key=lambda kv: (kv[1]["src"] != "fijo", kv[1]["src"] != "manual", -(kv[1].get("score") or 0)))[:WATCH_MAX]
         st["watch"] = dict(keep)
 
 
@@ -698,7 +709,8 @@ def evaluate_entry(w, bars, now, tz, mkt=None):
                   ("Estructura 15m", bool(mtf["struct_15m"]), mtf["struct_txt"]),
                   ("Espacio hasta resistencia", room_ok, room_txt),
                   ("Mercado", mkt["ok"], mkt["txt"])]
-    L = [f"🟢 <b>ZONA DE ENTRADA · ${w['sym']}</b> ({'acción' if w['market'] == 'stock' else 'crypto'})",
+    L = [f"🟢 <b>ZONA DE ENTRADA · ${w['sym']}</b> ({'acción' if w['market'] == 'stock' else 'crypto'})"
+         + (" · ₿ seguimiento fijo" if w.get("src") == "fijo" else ""),
          f"Precio {pfmt(price)} · {n}/5 condiciones", ""]
     L += [f"{'✅' if ok else '▫️'} {name}: {info}" for name, ok, info in checks]
     L += ["", "📐 <b>Confirmación</b>"]
@@ -810,11 +822,22 @@ def handle_watch_command(st, market, cmd, args, now=None):
         mine.sort(key=lambda w: -(w.get("score") or 0))
         return "👀 <b>Vigilando entrada</b> (te aviso con 🟢 cuando se den las condiciones)\n\n" + "\n".join(
             f"• <b>${w['sym']}</b> · {w.get('stage', 'manual')}" + (f" · score {w['score']}" if w.get("score") else "")
-            + (" · 📌" if w["src"] == "manual" else "") for w in mine)
+            + (" · 📌" if w["src"] == "manual" else "") + (" · ₿ fijo" if w["src"] == "fijo" else "") for w in mine)
     if not args:
         return f"Ejemplo: <code>/{cmd} GME</code>"
     sym = args[0].upper().lstrip("$").replace("-USD", "")
     key = f"{market}:{sym}"
+    if key in FIXED_WATCH:
+        off = st.setdefault("fijo_off", [])
+        if cmd == "vigilar":
+            if key in off:
+                off.remove(key)
+            update_watchlist(st, [], now)
+            return f"₿ Seguimiento fijo de ${sym} activado: lo vigilo siempre, aparte de las altcoins."
+        if key not in off:
+            off.append(key)
+        watch.pop(key, None)
+        return f"Listo, apagué el seguimiento fijo de ${sym}. Para volver a activarlo: <code>/vigilar {sym}</code>"
     if cmd == "vigilar":
         watch[key] = {"sym": sym, "market": market, "src": "manual", "added": int(now), "seen": int(now),
                       "stage": watch.get(key, {}).get("stage", "📌 manual"), "score": watch.get(key, {}).get("score")}
@@ -957,6 +980,10 @@ def stats_text(st, market, days=None, weekly=False, now=None):
     byn = [x for x in byn if x[2]]
     if byn:
         L.append("🎯 Por nº de condiciones: " + " · ".join(f"{k}/5 → {w} ({c})" for k, w, c in byn))
+    if market == "crypto" and sent:
+        split = [("₿ BTC", [j for j in sent if j["sym"] == "BTC"]), ("Altcoins", [j for j in sent if j["sym"] != "BTC"])]
+        rows2 = [f"{n:<10}{len(x):>3} señ · {_wr(x)[0]:>5} · {_exp_r(x):+.2f}R" for n, x in split if x]
+        L += ["₿ <b>BTC aparte vs altcoins</b>", "<pre>" + "\n".join(rows2) + "</pre>"]
     closed = [c for c in st.get("closed", []) if c.get("market") == market
               and (days is None or now - c["ts"] < days * 86400)]
     if closed:
