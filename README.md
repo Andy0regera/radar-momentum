@@ -69,3 +69,18 @@ En **Settings → Secrets and variables → Actions → pestaña Variables**:
 - **Fase 2:** resumen con IA de *por qué* se habla de cada ticker + comandos `/top`, `/analiza GME`.
 - **Fase 3:** tokens nuevos en DEX (DEX Screener), detección de rug pulls, ballenas on-chain.
 - **Fase 4:** short interest y flujo de opciones para acciones (posibles squeezes).
+
+---
+
+## ₿ Flujo de dinero de BTC (`flow.py`)
+El indicador **"BTC Flujo de Dinero"** de TradingView, dentro del radar (bot de CRYPTO). Cada vela de 15 min revisa:
+- **Flujo spot** (velas de Coinbase), **Coinbase Premium** (EE.UU. vs. precio offshore de Hyperliquid), **Open Interest** y funding (Hyperliquid), tendencia 15m/1H y el **Fear & Greed**.
+
+Avisos:
+| Aviso | Cuándo |
+|---|---|
+| 🟢/🔴 Compra en retroceso / venta en rebote | Solo 7:00–11:00 NY, 4/4 de flujo, tendencia 15m y 1H a favor, stop + objetivo 3R (misma lógica del backtest de TradingView) |
+| 🐋 Ballena compradora/vendedora | Vela de 15m con 2x o más el volumen normal (máx. 1 cada 2 h) |
+| 🟦 Zona de compra a largo plazo | 4 de 5: descuento ≥25%, RSI diario ≤35 o bajo la media 200d, acumulación, premium 7d > 0, miedo (F&G ≤25) |
+
+Comando `/flujo` = panel en vivo. Los resultados de las señales NY salen en `/stats`. `/novigilar BTC` también apaga estos avisos.

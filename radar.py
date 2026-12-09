@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 import positions as pos
+import flow
 
 log = logging.getLogger("radar")
 
@@ -73,6 +74,7 @@ STATE_FILE = os.getenv("STATE_FILE", "state.json")       # sin cifrar (solo prue
 STATE_ENC = os.getenv("STATE_ENC", "state.enc")           # cifrado (repositorio público)
 SCAN_EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", 30))     # escaneo social completo
 POS_EVERY_MIN = int(os.getenv("POS_EVERY_MIN", 5))        # revisión de posiciones
+FLOW_EVERY_MIN = int(os.getenv("FLOW_EVERY_MIN", 3))      # flujo de dinero de BTC (avisa con cada vela de 15m)
 TZ = ZoneInfo("America/New_York")
 
 UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.2)"}
@@ -841,6 +843,9 @@ def main():
               "crypto": os.getenv("TELEGRAM_TOKEN_CRYPTO") or os.getenv("TELEGRAM_TOKEN")}
     chat = os.getenv("TELEGRAM_CHAT_ID")
 
+    def ask(system, payload, max_tokens):
+        return src._claude(system, payload, max_tokens)
+
     def judge(w, data):
         news = src.news({"sym": w["sym"], "market": w["market"], "name": w.get("name")})
         return src.entry_verdict(w, data, news), news
@@ -853,6 +858,7 @@ def main():
             pos.check_positions(st, notify, TZ, getattr(src, "mentions", None))
             pos.check_entries(st, notify, TZ, judge=judge)
             pos.check_journal(st, notify, TZ)
+            flow.check_flow(st, notify, TZ, ask=ask)
         except Exception:
             log.exception("Error en la pasada")
         save_state(st)
@@ -864,7 +870,7 @@ def main():
     st = load_state()
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         st["last_scan"] = 0   # corrida manual = escaneo inmediato (sirve de prueba)
-    last_pos, last_saved = 0.0, json.dumps(st, sort_keys=True)
+    last_pos, last_flow, last_saved = 0.0, 0.0, json.dumps(st, sort_keys=True)
     last_keys, last_commit = sorted(st.get("positions", {})), time.time()
     while True:
         t0 = time.time()
@@ -885,6 +891,12 @@ def main():
                 last_pos = t0
         except Exception:
             log.exception("Error en el ciclo")
+        try:
+            if t0 - last_flow >= FLOW_EVERY_MIN * 60 - 5:   # flujo de dinero de BTC (aparte del resto)
+                flow.check_flow(st, notify, TZ, ask=ask)
+                last_flow = t0
+        except Exception:
+            log.exception("Error en el flujo de BTC")
         now_json = json.dumps(st, sort_keys=True)
         finishing = time.time() + 60 >= end
         pos_keys = sorted(st.get("positions", {}))

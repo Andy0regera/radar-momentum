@@ -50,6 +50,7 @@ HELP = (
     "<code>/posiciones</code> ver posiciones abiertas\n"
     "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
     "₿ BTC tiene seguimiento fijo en crypto (apágalo con <code>/novigilar BTC</code>)\n"
+    "<code>/flujo</code> panel de flujo de dinero de BTC (tendencia, premium, OI, sentimiento, largo plazo)\n"
     "<code>/lista</code> tickers vigilados para entrada\n"
     "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
     "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n"
@@ -57,7 +58,7 @@ HELP = (
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
     "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
-MENU_VERSION = 4
+MENU_VERSION = 5
 BOT_COMMANDS = [
     {"command": "compre", "description": "Registrar compra: /compre GME 25.40 [stop]"},
     {"command": "vendi", "description": "Cerrar posición: /vendi GME [precio]"},
@@ -71,6 +72,7 @@ BOT_COMMANDS = [
     {"command": "limite", "description": "Pérdida diaria máx. en R: /limite 3"},
     {"command": "config", "description": "Ver capital, riesgo y resultado de hoy"},
     {"command": "stats", "description": "Estadísticas de las señales (/stats 7 = última semana)"},
+    {"command": "flujo", "description": "Panel de flujo de dinero de BTC"},
     {"command": "ayuda", "description": "Ayuda"},
 ]
 
@@ -170,7 +172,7 @@ def parse_num(s):
 
 # ============================ COMANDOS DE TELEGRAM ============================
 CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start|"
-                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config|stats|estadisticas|estadísticas)"
+                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config|stats|estadisticas|estadísticas|flujo)"
                     r"(?:@\w+)?\b\s*(.*)$", re.I | re.S)
 
 
@@ -292,6 +294,11 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
         return HELP
     if cmd in ("vigilar", "novigilar", "lista"):
         return handle_watch_command(st, market, cmd, args, ts)
+    if cmd == "flujo":
+        if market != "crypto":
+            return "El panel de flujo de BTC está en el bot de CRYPTO: escríbele <code>/flujo</code> allí."
+        import flow
+        return flow.panel_command(st, tz)
     if cmd in ("stats", "estadisticas", "estadísticas"):
         d = parse_num(args[0]) if args else None
         return stats_text(st, market, days=int(d) if d else None)
@@ -943,9 +950,16 @@ def stats_text(st, market, days=None, weekly=False, now=None):
         f" ({'acciones' if market == 'stock' else 'crypto'}{', últimos ' + str(days) + ' días' if days else ''})"
     open_n = sum(1 for j in st.get("journal", []) if j["market"] == market and not j.get("res1"))
     if not js:
+        extra = ""
+        if market == "crypto":
+            try:
+                import flow
+                extra = "\n".join(flow.stats_lines(st, days, now))
+            except Exception as e:
+                log.info("estadísticas de flujo no disponibles (%s)", type(e).__name__)
         return (f"{title}\n\nAún no hay señales con resultado"
                 + (f" ({open_n} en seguimiento)." if open_n else ".")
-                + "\nCada 🟢 queda registrada y compruebo si llega a +1R antes que al stop.")
+                + "\nCada 🟢 queda registrada y compruebo si llega a +1R antes que al stop." + extra)
     sent = [j for j in js if j.get("sent")]
     wr, nn = _wr(sent)
     rows = [("Señales enviadas", f"{len(sent)}"),
@@ -990,6 +1004,12 @@ def stats_text(st, market, days=None, weekly=False, now=None):
         wins = sum(1 for c in closed if c["r"] > 0)
         L.append(f"\n💼 <b>Tus operaciones</b>: {len(closed)} · ganadoras {wins / len(closed) * 100:.0f}% · "
                  f"total {sum(c['r'] for c in closed):+.1f}R")
+    if market == "crypto":
+        try:
+            import flow
+            L += flow.stats_lines(st, days, now)
+        except Exception as e:
+            log.info("estadísticas de flujo no disponibles (%s)", type(e).__name__)
     if len(sent) < 20:
         L.append(f"\n<i>Muestra pequeña ({len(sent)} señales): con menos de 20 los porcentajes aún engañan.</i>")
     if open_n:
