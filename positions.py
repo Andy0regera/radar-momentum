@@ -51,6 +51,8 @@ HELP = (
     "<code>/vigilar GME</code> vigilar entrada de un ticker · <code>/novigilar GME</code>\n"
     "₿ BTC tiene seguimiento fijo en crypto (apágalo con <code>/novigilar BTC</code>)\n"
     "<code>/flujo</code> panel de flujo de dinero de BTC (tendencia, premium, OI, sentimiento, largo plazo)\n"
+    "<code>/acumular 0.002 49000</code> o <code>/acumular $100</code> compra de largo plazo de BTC (sin stop) · "
+    "<code>/vendilp 0.001 95000</code> venta · <code>/acumulado</code> tu patrimonio en BTC\n"
     "<code>/lista</code> tickers vigilados para entrada\n"
     "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
     "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n"
@@ -58,7 +60,7 @@ HELP = (
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
     "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
-MENU_VERSION = 5
+MENU_VERSION = 6
 BOT_COMMANDS = [
     {"command": "compre", "description": "Registrar compra: /compre GME 25.40 [stop]"},
     {"command": "vendi", "description": "Cerrar posición: /vendi GME [precio]"},
@@ -73,6 +75,9 @@ BOT_COMMANDS = [
     {"command": "config", "description": "Ver capital, riesgo y resultado de hoy"},
     {"command": "stats", "description": "Estadísticas de las señales (/stats 7 = última semana)"},
     {"command": "flujo", "description": "Panel de flujo de dinero de BTC"},
+    {"command": "acumular", "description": "Compra BTC largo plazo: /acumular 0.002 49000 o /acumular $100"},
+    {"command": "vendilp", "description": "Venta BTC largo plazo: /vendilp 0.001 95000"},
+    {"command": "acumulado", "description": "Tu acumulación de BTC y precio promedio"},
     {"command": "ayuda", "description": "Ayuda"},
 ]
 
@@ -172,7 +177,7 @@ def parse_num(s):
 
 # ============================ COMANDOS DE TELEGRAM ============================
 CMD_RE = re.compile(r"^/?(compr[eé]|compra|buy|vend[ií]|vende|venta|sell|stop|posiciones|pos|ayuda|help|start|"
-                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config|stats|estadisticas|estadísticas|flujo)"
+                    r"vigilar|novigilar|lista|capital|riesgo|limite|límite|config|stats|estadisticas|estadísticas|flujo|acumular|acumulado|patrimonio|vendilp)"
                     r"(?:@\w+)?\b\s*(.*)$", re.I | re.S)
 
 
@@ -299,6 +304,11 @@ def handle_command(st, market, text, ts, tz, get_bars_fn=get_bars):
             return "El panel de flujo de BTC está en el bot de CRYPTO: escríbele <code>/flujo</code> allí."
         import flow
         return flow.panel_command(st, tz)
+    if cmd in ("acumular", "acumulado", "patrimonio", "vendilp"):
+        if market != "crypto":
+            return "La acumulación de BTC se lleva en el bot de CRYPTO: escríbele allí."
+        import flow
+        return flow.hodl_command(st, cmd, args, tz)
     if cmd in ("stats", "estadisticas", "estadísticas"):
         d = parse_num(args[0]) if args else None
         return stats_text(st, market, days=int(d) if d else None)
@@ -792,6 +802,21 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             blocked += 1
             journal_add(st, w, data, "Filtro: " + data["bloqueo"], False, now)   # se mide si el filtro acierta
             continue
+        if res and w["market"] == "crypto" and w["sym"] != "BTC":
+            bias = (st.get("flow") or {}).get("bias")
+            if bias and now - bias["t"] < 3600:
+                res[1]["btc_flujo"] = bias["txt"]
+                if bias["against"]:
+                    data = res[1]
+                    data.pop("_levels", None)
+                    data["bloqueo"] = "BTC en contra"
+                    w["last_block"] = int(now)
+                    blocked += 1
+                    journal_add(st, w, data, "Filtro: BTC en contra", False, now)   # se mide si el filtro acierta
+                    continue
+                if res[0]:
+                    res = (res[0].replace("{SIZE}", f"₿ Flujo BTC: {bias['txt']}" + (" ✅" if bias["favor"] else "")
+                                          + "\n{SIZE}"), res[1])
         if res:
             text, data = res
             levels = data.pop("_levels", [])
@@ -974,6 +999,7 @@ def stats_text(st, market, days=None, weekly=False, now=None):
               ("🚫 Mercado en contra", [j for j in js if j.get("verdict") == "Filtro: mercado en contra"]),
               ("🚫 Tendencia 1H bajista", [j for j in js if j.get("verdict") == "Filtro: tendencia 1H bajista"]),
               ("🚫 Resistencia cerca", [j for j in js if j.get("verdict") == "Filtro: resistencia muy cerca"]),
+              ("🚫 BTC en contra", [j for j in js if j.get("verdict") == "Filtro: BTC en contra"]),
               ("Sin veredicto", [j for j in js if not j.get("verdict")])]
     g = [(name, *_wr(items)) for name, items in groups if items]
     if g:
