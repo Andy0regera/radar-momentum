@@ -7,6 +7,9 @@ Qué hace (cada vela de 15 min cerrada, en el bot de CRYPTO):
                     (Misma lógica que el backtest de TradingView: 35 operaciones, 40% acierto, PF 1.53.)
   🐋 Ballena      : vela de 15 min con 2x o más el volumen normal, con dirección y lectura.
   🟦 Largo plazo  : descuento + sobreventa + acumulación / compra de EE.UU. + miedo en el mercado.
+  🟥 Techo        : euforia + precio muy sobre la media de 200 días + RSI alto + distribución / venta de EE.UU.
+  Además deja el "sesgo de BTC" para que el radar bloquee entradas en altcoins cuando sale dinero de BTC,
+  y lleva tu acumulación a largo plazo (/acumular, /vendilp, /acumulado) sin stops.
   Cada aviso lleva el sentimiento (Fear & Greed) y el veredicto de Claude, y queda en un diario
   para medir en /stats si de verdad funciona.
 
@@ -45,6 +48,9 @@ HIST_MAX_S = 30 * 3600
 LT_DD, LT_RSI, LT_FLOW_D, LT_FEAR = 25.0, 35, 10, 25
 LT_MIN = 4             # de 5, y al menos una de: acumulación / compra de EE.UU.
 LT_REARM_S = 3 * 86400
+# zona de VENTA a largo plazo (techo del mercado alcista): vender por partes
+LT_TOP_FEAR, LT_TOP_MAYER, LT_TOP_RSI = 75, 1.5, 70
+LT_TOP_MIN = 3         # de 5, y al menos una de: distribución / EE.UU. vendiendo
 JOURNAL_MAX = 300
 DISCLAIMER = "<i>Señal automática, no es consejo financiero.</i>"
 
@@ -229,6 +235,7 @@ def long_term(d1, now):
     sma200 = sum(closes[-200:]) / 200
     acc_flow = sum(delta(b) for b in d1[-LT_FLOW_D:])
     acc = acc_flow > 0 and c < closes[-1 - LT_FLOW_D]
+    dist = acc_flow < 0 and c > closes[-1 - LT_FLOW_D]
     prem7 = None
     try:
         hd = {x["t"]: x["c"] for x in hl_daily()}
@@ -237,7 +244,8 @@ def long_term(d1, now):
             prem7 = (sum(p for p, _ in pairs) / sum(q for _, q in pairs) - 1) * 100
     except Exception as e:
         log.info("velas diarias de Hyperliquid no disponibles (%s)", type(e).__name__)
-    return {"price": c, "dd": dd, "rsi": r, "sma200": sma200, "acc": acc, "prem7": prem7,
+    return {"price": c, "dd": dd, "rsi": r, "sma200": sma200, "acc": acc, "dist": dist, "prem7": prem7,
+            "mayer": c / sma200 if sma200 else None,
             "pts": {"Descuento ≥25% desde el máximo": dd >= LT_DD,
                     "RSI diario ≤35 o bajo la media de 200 días": (r is not None and r <= LT_RSI) or c < sma200,
                     "Acumulación (baja el precio, entra flujo)": acc,
@@ -250,6 +258,27 @@ def lt_score(lt, fng):
     n = sum(pts.values())
     zone = n >= LT_MIN and (pts["Acumulación (baja el precio, entra flujo)"] or pts["Compra de EE.UU. (premium 7d > 0)"])
     return n, zone, pts
+
+
+def lt_top_score(lt, fng):
+    """Zona de VENTA a largo plazo (techo): para vender por partes, nunca todo de una vez."""
+    pts = {"Euforia (Fear & Greed ≥75)": bool(fng) and fng["value"] >= LT_TOP_FEAR,
+           "Precio ≥50% sobre la media de 200 días": (lt.get("mayer") or 0) >= LT_TOP_MAYER,
+           "RSI diario ≥70": lt["rsi"] is not None and lt["rsi"] >= LT_TOP_RSI,
+           "Distribución (sube el precio, sale flujo)": lt.get("dist", False),
+           "EE.UU. vendiendo (premium 7d < 0)": lt["prem7"] is not None and lt["prem7"] < 0}
+    n = sum(pts.values())
+    zone = n >= LT_TOP_MIN and (pts["Distribución (sube el precio, sale flujo)"] or pts["EE.UU. vendiendo (premium 7d < 0)"])
+    return n, zone, pts
+
+
+def btc_bias(s):
+    """Sesgo de BTC para filtrar altcoins: 'en contra' si sale dinero con presión vendedora."""
+    against = (not s["flow_in"]) and (s["score_s"] >= 3 or s["htf"] == "bajista")
+    favor = s["flow_in"] and s["score_l"] >= 2 and s["htf"] != "bajista"
+    txt = ("dinero saliendo, presión vendedora" if against else "dinero entrando" if favor else "neutral")
+    return {"t": int(s["t"]), "against": against, "favor": favor, "txt": txt,
+            "flow_in": s["flow_in"], "score_l": s["score_l"], "score_s": s["score_s"], "htf": s["htf"]}
 
 
 # ============================ TEXTOS ============================
@@ -301,6 +330,9 @@ def panel_text(s):
         L += [f"{'✅' if ok else '▫️'} {k}" for k, ok in pts.items()]
         L.append(f"Caída desde máx. 1 año {lt['dd']:.0f}% · RSI diario {lt['rsi']:.0f} · media 200d {pfmt(lt['sma200'])}"
                  if lt["rsi"] is not None else f"Caída desde máx. 1 año {lt['dd']:.0f}%")
+        n2, zone2, pts2 = lt_top_score(lt, s.get("fng"))
+        L += ["", f"🟥 <b>Techo (vender por partes)</b>: {'ZONA DE VENTA' if zone2 else 'no'} ({n2}/5)"]
+        L += [f"{'✅' if ok else '▫️'} {k}" for k, ok in pts2.items()]
     return "\n".join(L)
 
 
@@ -369,6 +401,7 @@ def check_flow(st, send, tz, ask=None, now=None):
     if not res:
         return 0
     s, m15 = res
+    fs["bias"] = btc_bias(s)
     resolve_journal(st, m15, now)
     if fs.get("last_bar") == s["t"]:
         return 0           # esta vela ya se evaluó
@@ -442,6 +475,33 @@ def check_flow(st, send, tz, ask=None, now=None):
         elif not zone and fs.get("lt_on"):
             fs["lt_on"] = False
             fs["lt_off_ts"] = int(now)
+        # 4) Techo: zona de venta a largo plazo
+        n2, top, pts2 = lt_top_score(lt, s.get("fng"))
+        if top and not fs.get("top_on"):
+            if now - fs.get("top_off_ts", 0) >= LT_REARM_S or not fs.get("top_sent"):
+                v = ask_verdict(ask, "zona de VENTA a largo plazo / posible techo (vender por partes la acumulación)", s,
+                                {"precio_vs_media_200d": round(lt["mayer"], 2) if lt.get("mayer") else None,
+                                 "rsi_diario": round(lt["rsi"]) if lt["rsi"] is not None else None,
+                                 "distribucion_10d": lt.get("dist"),
+                                 "premium_7d_pct": None if lt["prem7"] is None else round(lt["prem7"], 3),
+                                 "puntos": f"{n2}/5"})
+                L = ["🟥 <b>BTC · ZONA DE VENTA A LARGO PLAZO (posible techo)</b>",
+                     f"Cierre diario {pfmt(lt['price'])} · {n2}/5 puntos", ""]
+                L += verdict_lines(v) + ([""] if v else [])
+                L += [f"{'✅' if ok else '▫️'} {k}" for k, ok in pts2.items()]
+                L += ["", sentiment_line(s.get("fng"))]
+                h = hodl_summary(st, lt["price"])
+                if h:
+                    L += ["", h]
+                L += ["", "💡 Idea: vender por partes (por ejemplo 10–25% cada vez), no todo de una vez. "
+                          "Los techos suelen durar semanas.", DISCLAIMER]
+                tg("\n".join(L))
+                fs["top_sent"] = int(now)
+                sent += 1
+            fs["top_on"] = True
+        elif not top and fs.get("top_on"):
+            fs["top_on"] = False
+            fs["top_off_ts"] = int(now)
     log.info("Flujo BTC: vela %s · compra %d/%d · venta %d/%d · avisos %d",
              datetime.fromtimestamp(s["t"], tz).strftime("%H:%M"), s["score_l"], s["max_score"],
              s["score_s"], s["max_score"], sent)
@@ -517,3 +577,99 @@ def stats_lines(st, days=None, now=None):
     if open_n:
         L.append(f"<i>{open_n} en seguimiento.</i>")
     return L
+
+
+# ============================ ACUMULACIÓN A LARGO PLAZO (sin stops) ============================
+HODL_HELP = ("₿ <b>Acumulación a largo plazo</b> (sin stop, aparte de tus trades)\n"
+             "<code>/acumular 0.002 49000</code> compraste 0.002 BTC a 49,000\n"
+             "<code>/acumular $100</code> compraste $100 al precio actual (o <code>/acumular $100 49000</code>)\n"
+             "<code>/vendilp 0.001 95000</code> vendiste parte de la acumulación\n"
+             "<code>/acumulado</code> ver cuánto tienes, tu precio promedio y la ganancia")
+
+
+def _num(t):
+    try:
+        v = float(str(t).replace("$", "").replace(",", ""))
+        return v if v > 0 else None
+    except ValueError:
+        return None
+
+
+def current_price():
+    try:
+        return _cb(900)[-1]["c"]
+    except Exception:
+        return None
+
+
+def hodl_summary(st, price=None):
+    h = st.get("hodl") or {}
+    qty, cost = h.get("qty", 0.0), h.get("cost", 0.0)
+    if qty <= 0:
+        return None
+    avg = cost / qty
+    L = [f"₿ <b>Tu acumulación</b>: {qty:.6g} BTC · precio promedio {pfmt(avg)}"]
+    if price:
+        val = qty * price
+        L.append(f"Valor hoy {val:,.2f} USD · {'+' if val >= cost else ''}{(val / cost - 1) * 100:.1f}% "
+                 f"({val - cost:+,.2f} USD)")
+    if h.get("realized"):
+        L.append(f"Ganancia ya realizada en ventas: {h['realized']:+,.2f} USD")
+    return "\n".join(L)
+
+
+def hodl_command(st, cmd, args, tz, now=None):
+    """/acumular, /vendilp, /acumulado (solo bot de CRYPTO). Nunca genera alertas de stop."""
+    now = now or time.time()
+    h = st.setdefault("hodl", {"qty": 0.0, "cost": 0.0, "realized": 0.0, "log": []})
+    args = [a for a in args if a.upper() not in ("BTC", "$BTC")]
+    if cmd in ("acumulado", "patrimonio"):
+        price = current_price()
+        txt = hodl_summary(st, price)
+        if not txt:
+            return "Aún no registras compras de largo plazo.\n\n" + HODL_HELP
+        L = [txt]
+        if price:
+            L.append(f"Precio BTC ahora {pfmt(price)}")
+        last = h["log"][-5:]
+        if last:
+            L += ["", "Últimos movimientos:"] + [
+                f"{'🟢' if x['t'] == 'buy' else '🔴'} {datetime.fromtimestamp(x['ts'], tz).strftime('%d/%m')} "
+                f"{x['qty']:.6g} BTC a {pfmt(x['px'])}" for x in last]
+        return "\n".join(L)
+    if not args:
+        return HODL_HELP
+    usd = args[0].startswith("$")
+    a0 = _num(args[0])
+    px = _num(args[1]) if len(args) > 1 else None
+    if a0 is None:
+        return HODL_HELP
+    if px is None:
+        px = current_price()
+        if not px:
+            return "No pude leer el precio de BTC ahora. Envíalo así: <code>/acumular 0.002 49000</code>"
+    if px < 1000 or px > 10_000_000:
+        return "Ese precio de BTC no parece correcto. Ejemplo: <code>/acumular 0.002 49000</code>"
+    qty = a0 / px if usd else a0
+    if cmd == "acumular":
+        h["qty"] += qty
+        h["cost"] += qty * px
+        h["log"].append({"t": "buy", "ts": int(now), "qty": round(qty, 8), "px": px})
+        h["log"] = h["log"][-200:]
+        return f"✅ Registré compra de largo plazo: {qty:.6g} BTC a {pfmt(px)} (sin stop).\n\n" + hodl_summary(st, px)
+    # vendilp
+    if h["qty"] <= 0:
+        return "No tienes acumulación registrada para vender."
+    capped = qty > h["qty"] + 1e-12
+    qty = min(qty, h["qty"])
+    avg = h["cost"] / h["qty"]
+    h["realized"] = h.get("realized", 0.0) + qty * (px - avg)
+    h["qty"] -= qty
+    h["cost"] -= qty * avg
+    if h["qty"] < 1e-9:
+        h["qty"], h["cost"] = 0.0, 0.0
+    h["log"].append({"t": "sell", "ts": int(now), "qty": round(qty, 8), "px": px})
+    res = hodl_summary(st, px) or "Ya no te queda acumulación registrada."
+    return (("(Solo tenías esa cantidad registrada.)\n" if capped else "") +
+            f"🔴 Registré venta de largo plazo: {qty:.6g} BTC a {pfmt(px)} "
+            f"({'+' if px >= avg else ''}{(px / avg - 1) * 100:.1f}% sobre tu promedio).\n\n" + res)
