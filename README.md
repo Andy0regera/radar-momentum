@@ -82,5 +82,10 @@ Avisos:
 | 🟢/🔴 Compra en retroceso / venta en rebote | Solo 7:00–11:00 NY, 4/4 de flujo, tendencia 15m y 1H a favor, stop + objetivo 3R (misma lógica del backtest de TradingView) |
 | 🐋 Ballena compradora/vendedora | Vela de 15m con 2x o más el volumen normal (máx. 1 cada 2 h) |
 | 🟦 Zona de compra a largo plazo | 4 de 5: descuento ≥25%, RSI diario ≤35 o bajo la media 200d, acumulación, premium 7d > 0, miedo (F&G ≤25) |
+| 🟥 Zona de venta a largo plazo (techo) | 3 de 5: euforia (F&G ≥75), precio ≥50% sobre la media 200d, RSI diario ≥70, distribución, premium 7d < 0 (al menos una de las dos últimas). Para vender por partes |
+
+**Filtro para altcoins:** si BTC tiene dinero saliendo con presión vendedora, las entradas en altcoins se bloquean ("🚫 BTC en contra" en `/stats`); si BTC tiene dinero entrando, la alerta lo indica.
+
+**Acumulación a largo plazo (sin stops):** `/acumular 0.002 49000` o `/acumular $100` · `/vendilp 0.001 95000` · `/acumulado` (cantidad, precio promedio, ganancia).
 
 Comando `/flujo` = panel en vivo. Los resultados de las señales NY salen en `/stats`. `/novigilar BTC` también apaga estos avisos.
