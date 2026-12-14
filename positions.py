@@ -642,7 +642,7 @@ def market_context(market, get_bars_fn, tz, now):
     else:
         v = sum(x["v"] for x in b)
         vw = sum((x["h"] + x["l"] + x["c"]) / 3 * x["v"] for x in b) / v if v else None
-        ok = (vw is None or price >= vw * 0.995) and chg > -1.2
+        ok = (vw is None or price >= vw * 0.99) and chg > -1.8   # suavizado 14-dic (antes 0.995 / -1.2)
     pos = ("sobre" if price >= vw else "bajo") + f" VWAP {pfmt(vw)}" if vw else "VWAP sin dato"
     return {"ok": ok, "txt": f"{ref} {pfmt(price)} · {chg:+.1f}% 1h · {pos}"}
 
@@ -718,8 +718,10 @@ def evaluate_entry(w, bars, now, tz, mkt=None):
     block = None
     if not mkt["ok"]:
         block = "mercado en contra"
-    elif mtf["trend_1h"] == "bajista":
-        block = "tendencia 1H bajista"
+    elif mtf["trend_1h"] == "bajista" and w["market"] == "crypto":
+        block = "tendencia 1H bajista"      # en acciones solo avisa (ajuste 14-dic)
+    elif w["market"] == "stock" and mtf["struct_15m"] is False:
+        block = "sin estructura 15m"        # en acciones es obligatoria (ajuste 14-dic)
     elif not room_ok:
         block = "resistencia muy cerca"
     mtf_checks = [("Tendencia 1H", mtf["trend_1h"] != "bajista", mtf["trend_txt"]),
@@ -999,6 +1001,7 @@ def stats_text(st, market, days=None, weekly=False, now=None):
               ("🚫 Mercado en contra", [j for j in js if j.get("verdict") == "Filtro: mercado en contra"]),
               ("🚫 Tendencia 1H bajista", [j for j in js if j.get("verdict") == "Filtro: tendencia 1H bajista"]),
               ("🚫 Resistencia cerca", [j for j in js if j.get("verdict") == "Filtro: resistencia muy cerca"]),
+              ("🚫 Sin estructura 15m", [j for j in js if j.get("verdict") == "Filtro: sin estructura 15m"]),
               ("🚫 BTC en contra", [j for j in js if j.get("verdict") == "Filtro: BTC en contra"]),
               ("Sin veredicto", [j for j in js if not j.get("verdict")])]
     g = [(name, *_wr(items)) for name, items in groups if items]
