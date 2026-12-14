@@ -407,7 +407,7 @@ def check_flow(st, send, tz, ask=None, now=None):
         return 0           # esta vela ya se evaluó
     fs["last_bar"] = s["t"]
     sent = 0
-    tg = send["crypto"]
+    tg = send.get("btc") or send["crypto"]   # grupo "alertas btc" si está conectado
 
     # 1) Señal NY (misma lógica del backtest)
     for side in ("long", "short"):

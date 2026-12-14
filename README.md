@@ -89,3 +89,11 @@ Avisos:
 **Acumulación a largo plazo (sin stops):** `/acumular 0.002 49000` o `/acumular $100` · `/vendilp 0.001 95000` · `/acumulado` (cantidad, precio promedio, ganancia).
 
 Comando `/flujo` = panel en vivo. Los resultados de las señales NY salen en `/stats`. `/novigilar BTC` también apaga estos avisos.
+
+## ₿ Grupo aparte para las alertas de BTC ("alertas btc")
+Las alertas de BTC (compra/venta NY, ballenas, zonas de largo plazo, y tus entradas y posiciones de BTC) pueden llegar a un **grupo de Telegram propio**, separadas de las altcoins. No hace falta ningún secreto nuevo:
+1. En Telegram crea un grupo nuevo llamado **alertas btc** y añade el **bot de CRYPTO** (el que hoy te manda las alertas de BTC).
+2. En 1–2 minutos el bot escribe en el grupo "✅ Grupo de alertas de BTC conectado" y te avisa en su chat. Ese mensaje es la prueba.
+3. Si no llega, escribe `/alertasbtc` dentro del grupo.
+
+Solo tú (el dueño de `TELEGRAM_CHAT_ID`) puedes conectar el grupo. Si sacas al bot del grupo, las alertas de BTC vuelven solas al chat de siempre. Los resúmenes, las estadísticas y las altcoins siguen en el chat del bot. Dentro del grupo también puedes usar comandos como `/flujo`.
