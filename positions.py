@@ -56,7 +56,8 @@ HELP = (
     "<code>/lista</code> tickers vigilados para entrada\n"
     "<code>/capital 500</code> tu capital · <code>/riesgo 1</code> % por operación · "
     "<code>/limite 3</code> pérdida diaria máx. en R · <code>/config</code> ver ajustes\n"
-    "<code>/stats</code> qué tan bien funcionan las señales (<code>/stats 7</code> = última semana)\n\n"
+    "<code>/stats</code> qué tan bien funcionan las señales (<code>/stats 7</code> = última semana)\n"
+    "<code>/alertasbtc</code> grupo aparte para las alertas de BTC (añade este bot de CRYPTO a un grupo)\n\n"
     "Acciones en este bot de ACCIONES, crypto en el bot de CRYPTO.\n"
     "Te aviso: 🟢 zona de entrada · 🔴 salir · 🟡 asegurar ganancia · 🟠 alerta de debilidad."
 )
@@ -189,6 +190,55 @@ def _tg(token, method, **params):
         return {}
 
 
+def btc_route(send, item):
+    """Las alertas de BTC (posiciones y entradas) van al grupo de BTC si existe."""
+    if item.get("market") == "crypto" and item.get("sym") == "BTC" and "btc" in send:
+        return send["btc"]
+    return send[item["market"]]
+
+
+BTC_GROUP_RE = re.compile(r"^/alertasbtc(?:@\w+)?\b", re.I)
+BTC_GROUP_OK = (
+    "✅ <b>Grupo de alertas de BTC conectado</b>\n\n"
+    "Desde ahora aquí llegan las alertas de BTC: compra/venta de la sesión NY, ballenas, "
+    "zonas de compra y venta a largo plazo, y tus entradas y posiciones de BTC.\n"
+    "Las altcoins, los resúmenes y las estadísticas siguen en el chat del bot.\n\n"
+    "<i>Este mensaje es la prueba: si lo ves, el grupo funciona.</i>"
+)
+
+
+def btc_group_event(st, msg, token, owner_id):
+    """Conecta, actualiza o explica el grupo de alertas de BTC. Devuelve el texto para el chat privado o None."""
+    chat = msg.get("chat") or {}
+    cid = chat.get("id")
+    if chat.get("type") not in ("group", "supergroup"):
+        return None
+    # el grupo pasó a supergrupo: Telegram le cambia el id
+    if msg.get("migrate_to_chat_id") and st.get("btc_chat") == cid:
+        st["btc_chat"] = msg["migrate_to_chat_id"]
+        return None
+    if str((msg.get("from") or {}).get("id")) != str(owner_id):
+        return None   # solo tú puedes conectar el grupo
+    try:
+        bot_id = int(str(token).split(":")[0])
+    except ValueError:
+        bot_id = None
+    added = msg.get("group_chat_created") or msg.get("supergroup_chat_created") or any(
+        m.get("id") == bot_id for m in msg.get("new_chat_members") or [])
+    asked = BTC_GROUP_RE.match((msg.get("text") or "").strip())
+    if not (added or asked):
+        return None
+    st["btc_chat"] = cid
+    _tg(token, "sendMessage", chat_id=cid, text=BTC_GROUP_OK, parse_mode="HTML")
+    title = chat.get("title") or "nuevo"
+    return (f"✅ Conecté el grupo <b>{_html(title)}</b>: las alertas de BTC llegan ahora allí.\n"
+            "Aquí sigues recibiendo altcoins, resúmenes y las respuestas a tus comandos.")
+
+
+def _html(t):
+    return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def process_commands(st, tokens, chat_id, send, tz, get_bars_fn=get_bars):
     """Lee mensajes nuevos de cada bot y aplica los comandos. Devuelve True si cambió algo."""
     changed = False
@@ -207,9 +257,26 @@ def process_commands(st, tokens, chat_id, send, tz, get_bars_fn=get_bars):
             offsets[market] = upd["update_id"] + 1
             changed = True
             msg = upd.get("message") or {}
+            text = (msg.get("text") or "").strip()
+            if market == "crypto" and (msg.get("chat") or {}).get("type") in ("group", "supergroup"):
+                note = btc_group_event(st, msg, token, chat_id)
+                if note:
+                    send[market](note)
+                    continue
+                # comandos escritos por ti en el grupo de BTC: la respuesta queda en el grupo
+                if (st.get("btc_chat") == msg["chat"].get("id") and text.startswith("/")
+                        and str((msg.get("from") or {}).get("id")) == str(chat_id)):
+                    reply = handle_command(st, market, text, msg.get("date", time.time()), tz, get_bars_fn)
+                    if reply:
+                        send.get("btc", send[market])(reply)
+                continue
             if str(msg.get("chat", {}).get("id")) != str(chat_id):
                 continue   # solo obedece a tu chat
-            text = (msg.get("text") or "").strip()
+            if market == "crypto" and BTC_GROUP_RE.match(text):
+                send[market]("₿ Las alertas de BTC llegan al grupo conectado." if st.get("btc_chat") else
+                             "₿ Aún no hay grupo de BTC. Crea un grupo en Telegram, añade este bot y listo: "
+                             "me conecto solo y te aviso.")
+                continue
             reply = handle_command(st, market, text, msg.get("date", time.time()), tz, get_bars_fn)
             if reply:
                 send[market](reply)
@@ -503,10 +570,11 @@ def check_positions(st, send, tz, mentions_by_market=None, now=None, get_bars_fn
         ment = mentions_by_market.get(p["market"], {}).get(p["sym"], 0) if mentions_by_market else None
         signals = evaluate(p, bars, now, tz, ment)
         for code, text in signals:
-            mid = send[p["market"]](f"<b>${p['sym']}</b> · {pos_line(p, p.get('last_price'))}\n\n{text}\n\n{DISCLAIMER}")
+            out = btc_route(send, p)
+            mid = out(f"<b>${p['sym']}</b> · {pos_line(p, p.get('last_price'))}\n\n{text}\n\n{DISCLAIMER}")
             n += 1
         if signals:
-            send_chart(send[p["market"]], bars, tz, f"${p['sym']} · tu posición (5m)",
+            send_chart(out, bars, tz, f"${p['sym']} · tu posición (5m)",
                        [(p["entry"] + 2 * p["risk"], "+2R", "#2ecc71"), (p["entry"] + p["risk"], "+1R", "#7bd88f"),
                         (p["entry"], "Entrada", "#58a6ff"), (p["stop"], "Stop", "#ef5350")], reply_to=mid)
     log.info("Posiciones revisadas: %d, avisos: %d", len(st.get("positions", {})), n)
@@ -838,8 +906,9 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                 if v:
                     text = add_verdict(text, v, news)
             journal_add(st, w, data, v["veredicto"] if v else None, True, now)
-            mid = send[w["market"]](text)
-            send_chart(send[w["market"]], bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
+            out = btc_route(send, w)
+            mid = out(text)
+            send_chart(out, bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
             sent += 1
     log.info("Entradas: %d vigiladas, %d señales, %d descartadas por tarde, %d bloqueadas por filtro",
              len(st.get("watch", {})), sent, late, blocked)

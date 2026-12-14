@@ -565,29 +565,99 @@ def format_digest(cands, now, title=""):
     return "\n".join(L)
 
 
-def telegram_notifiers():
+def telegram_notifiers(state=None):
     """Un bot por mercado: acciones y crypto llegan a chats separados.
-    Si falta el token de un mercado, usa TELEGRAM_TOKEN como respaldo."""
+    Si falta el token de un mercado, usa TELEGRAM_TOKEN como respaldo.
+    "btc": las alertas de BTC van al grupo de Telegram "alertas btc" si ya lo conectaste
+    (st["btc_chat"], se guarda solo al añadir el bot de CRYPTO al grupo); si no, al chat de siempre.
+    state: diccionario {"st": estado del radar} que se llena al cargar el estado."""
     chat = os.getenv("TELEGRAM_CHAT_ID")
     general = os.getenv("TELEGRAM_TOKEN")
-    return {
+    crypto_token = os.getenv("TELEGRAM_TOKEN_CRYPTO") or general
+    out = {
         "stock": telegram_notifier(os.getenv("TELEGRAM_TOKEN_STOCKS") or general, chat, "ACCIONES"),
-        "crypto": telegram_notifier(os.getenv("TELEGRAM_TOKEN_CRYPTO") or general, chat, "CRYPTO"),
+        "crypto": telegram_notifier(crypto_token, chat, "CRYPTO"),
     }
+    out["btc"] = btc_notifier(crypto_token, state if state is not None else {}, out["crypto"])
+    return out
 
 
-def telegram_notifier(token, chat, label=""):
+def btc_notifier(token, state, fallback):
+    """Envía al grupo de alertas de BTC. Si no hay grupo o falla, usa el chat de siempre (no se pierde nada)."""
+    if not token:
+        return fallback
+
+    def group_id():
+        return (state.get("st") or {}).get("btc_chat")
+
+    def migrated(new_id):
+        st = state.get("st")
+        if st is not None and new_id:
+            st["btc_chat"] = new_id
+            log.info("El grupo de BTC cambió de id (supergrupo): actualizado")
+
+    def gone():
+        st = state.get("st")
+        if st is not None and st.get("btc_chat"):
+            st.pop("btc_chat", None)
+            fallback("⚠️ No pude escribir en el grupo de alertas de BTC (¿sacaste al bot o borraste el grupo?).\n"
+                     "Las alertas de BTC vuelven a llegar aquí. Para conectarlo otra vez, añade este bot al grupo.")
+
+    group = telegram_notifier(token, group_id, "BTC", on_migrate=migrated, on_gone=gone)
+    last = {"fallback": False}
+
+    def send(text):
+        if group_id():
+            mid = group(text)
+            if mid is not None:
+                last["fallback"] = False
+                return mid
+            log.warning("No pude enviar al grupo de BTC: uso el chat de siempre")
+        last["fallback"] = True
+        return fallback(text)
+
+    def photo(png, caption="", reply_to=None):
+        target = fallback if last["fallback"] or not group_id() else group
+        p = getattr(target, "photo", None)
+        if p:
+            p(png, caption=caption, reply_to=reply_to)
+    send.photo = photo
+    return send
+
+
+def telegram_notifier(token, chat, label="", on_migrate=None, on_gone=None):
+    """chat puede ser un id o una función que devuelve el id (para el grupo de BTC)."""
     if not token or not chat:
         log.warning("Falta token o TELEGRAM_CHAT_ID (%s): los mensajes se imprimen en pantalla", label)
         return lambda text: print(f"\n[{label}]\n" + text + "\n" + "-" * 50)
 
-    def send(text):
+    def cid():
+        return chat() if callable(chat) else chat
+
+    def _fail(r):
+        """Revisa el error de Telegram. Devuelve True si conviene reintentar (grupo pasó a supergrupo)."""
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        new_id = (j.get("parameters") or {}).get("migrate_to_chat_id")
+        if new_id and on_migrate:
+            on_migrate(new_id)
+            return True
+        desc = str(j.get("description", "")).lower()
+        if on_gone and (r.status_code == 403 or "chat not found" in desc):
+            on_gone()
+        return False
+
+    def send(text, _retry=True):
         try:
             r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                              json={"chat_id": chat, "text": text, "parse_mode": "HTML",
+                              json={"chat_id": cid(), "text": text, "parse_mode": "HTML",
                                     "disable_web_page_preview": True}, timeout=15)
             if not r.ok:
-                log.error("Telegram: %s", r.text[:200])
+                log.error("Telegram (%s): %s", label, r.text[:200])
+                if _fail(r) and _retry:
+                    return send(text, _retry=False)
                 return None
             return r.json().get("result", {}).get("message_id")
         except Exception as ex:
@@ -596,7 +666,7 @@ def telegram_notifier(token, chat, label=""):
 
     def photo(png, caption="", reply_to=None):
         try:
-            data = {"chat_id": chat, "caption": caption, "parse_mode": "HTML"}
+            data = {"chat_id": cid(), "caption": caption, "parse_mode": "HTML"}
             if reply_to:
                 data["reply_to_message_id"] = reply_to
             r = requests.post(f"https://api.telegram.org/bot{token}/sendPhoto", data=data,
@@ -709,7 +779,8 @@ def run_once(src, st, notify, now=None):
                 continue   # ya avisado en lo más alto: no repetir
             c["news"] = src.news(c)
             c["ai"] = src.ai_summary(c, c["news"])
-            notify[mk](format_alert(c))
+            out = notify.get("btc", notify[mk]) if mk == "crypto" and c["sym"] == "BTC" else notify[mk]
+            out(format_alert(c))
             t["last_alert"], t["last_alert_score"] = int(now), c["score"]
             sent_mk += 1
         sent += sent_mk
@@ -842,7 +913,8 @@ def main():
         run_once(DemoSources(), st, printers, now=datetime(2026, 11, 23, 9, 5, tzinfo=TZ).timestamp())
         return
 
-    src, notify = Sources(), telegram_notifiers()
+    shared = {}                      # el notificador de BTC lee aquí el grupo guardado en el estado
+    src, notify = Sources(), telegram_notifiers(shared)
     tokens = {"stock": os.getenv("TELEGRAM_TOKEN_STOCKS") or os.getenv("TELEGRAM_TOKEN"),
               "crypto": os.getenv("TELEGRAM_TOKEN_CRYPTO") or os.getenv("TELEGRAM_TOKEN")}
     chat = os.getenv("TELEGRAM_CHAT_ID")
@@ -856,6 +928,7 @@ def main():
 
     if a.once:
         st = load_state()
+        shared["st"] = st
         try:
             pos.update_watchlist(st, run_once(src, st, notify))
             pos.process_commands(st, tokens, chat, notify, TZ)
@@ -872,6 +945,7 @@ def main():
     start = time.time()
     end = start + (a.loop or 10 ** 9) * 60
     st = load_state()
+    shared["st"] = st
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         st["last_scan"] = 0   # corrida manual = escaneo inmediato (sirve de prueba)
     last_pos, last_flow, last_saved = 0.0, 0.0, json.dumps(st, sort_keys=True)
