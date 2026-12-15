@@ -225,7 +225,10 @@ def btc_group_event(st, msg, token, owner_id):
         bot_id = None
     added = msg.get("group_chat_created") or msg.get("supergroup_chat_created") or any(
         m.get("id") == bot_id for m in msg.get("new_chat_members") or [])
-    asked = BTC_GROUP_RE.match((msg.get("text") or "").strip())
+    text = (msg.get("text") or "").strip()
+    asked = BTC_GROUP_RE.match(text) or (text.startswith("/") and not st.get("btc_chat"))
+    log.info("Grupo BTC: mensaje tuyo en un grupo (añadido=%s, comando=%s, ya conectado=%s)",
+             bool(added), bool(asked), st.get("btc_chat") == cid)
     if not (added or asked):
         return None
     st["btc_chat"] = cid
@@ -233,6 +236,28 @@ def btc_group_event(st, msg, token, owner_id):
     title = chat.get("title") or "nuevo"
     return (f"✅ Conecté el grupo <b>{_html(title)}</b>: las alertas de BTC llegan ahora allí.\n"
             "Aquí sigues recibiendo altcoins, resúmenes y las respuestas a tus comandos.")
+
+
+def btc_member_event(st, ev, token, owner_id):
+    """Aviso de Telegram de que el bot entró o salió de un grupo (llega aunque el bot tenga privacidad)."""
+    chat = ev.get("chat") or {}
+    cid = chat.get("id")
+    status = (ev.get("new_chat_member") or {}).get("status")
+    owner = str((ev.get("from") or {}).get("id")) == str(owner_id)
+    log.info("Grupo BTC: el bot cambió en un grupo (estado=%s, por ti=%s)", status, owner)
+    if chat.get("type") not in ("group", "supergroup"):
+        return None
+    if status in ("left", "kicked"):
+        if st.get("btc_chat") == cid:
+            st.pop("btc_chat", None)
+            return "ℹ️ Sacaste al bot del grupo de BTC: las alertas de BTC vuelven a llegar aquí."
+        return None
+    if status in ("member", "administrator") and owner and st.get("btc_chat") != cid:
+        st["btc_chat"] = cid
+        _tg(token, "sendMessage", chat_id=cid, text=BTC_GROUP_OK, parse_mode="HTML")
+        return (f"✅ Conecté el grupo <b>{_html(chat.get('title') or 'nuevo')}</b>: las alertas de BTC llegan ahora allí.\n"
+                "Aquí sigues recibiendo altcoins, resúmenes y las respuestas a tus comandos.")
+    return None
 
 
 def _html(t):
@@ -252,10 +277,16 @@ def process_commands(st, tokens, chat_id, send, tz, get_bars_fn=get_bars):
             st.setdefault("tg_menu", {})[market] = MENU_VERSION
             changed = True
         res = _tg(token, "getUpdates", offset=offsets.get(market, 0), timeout=0,
-                  allowed_updates=["message"])
+                  allowed_updates=["message", "my_chat_member"])
         for upd in res.get("result", []):
             offsets[market] = upd["update_id"] + 1
             changed = True
+            if upd.get("my_chat_member"):
+                if market == "crypto":
+                    note = btc_member_event(st, upd["my_chat_member"], token, chat_id)
+                    if note:
+                        send[market](note)
+                continue
             msg = upd.get("message") or {}
             text = (msg.get("text") or "").strip()
             if market == "crypto" and (msg.get("chat") or {}).get("type") in ("group", "supergroup"):
