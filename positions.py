@@ -930,6 +930,10 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                 except Exception as e:
                     log.info("veredicto no disponible (%s)", type(e).__name__)
                     v, news = None, []
+                if v and v["veredicto"] == "Entrada válida" and w["market"] == "stock" and data.get("n", 0) < 4:
+                    # candado 21-dic: en acciones, con menos de 4/5 condiciones nunca es entrada válida
+                    v = {**v, "veredicto": "Esperar",
+                         "plan": (v.get("plan") or "") + " (Candado: en acciones se necesitan 4/5 condiciones.)"}
                 if v and v["veredicto"] == "Tarde":
                     late += 1
                     journal_add(st, w, data, "Tarde", False, now)   # se registra para medir el filtro

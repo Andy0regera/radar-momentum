@@ -81,6 +81,13 @@ UA = {"User-Agent": "Mozilla/5.0 (radar-momentum/0.2)"}
 
 # Fase 2: noticias + resumen con IA (Claude). Sin ANTHROPIC_API_KEY solo se muestran titulares.
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+# Reglas del veredicto validadas con el diario de señales (21-dic). Acciones: además hay candado en positions.py.
+RULE_STOCK = ("REGLA PARA ACCIONES (validada con el diario de señales): responde \"Entrada válida\" solo si hay "
+              "al menos 4 de 5 condiciones (n >= 4), estructura_15m = true y el precio a menos de 2.5 ATR del VWAP; "
+              "no exijas noticia ni hype temprano. Con n = 3 responde \"Esperar\" e indica qué condición falta.\n")
+RULE_CRYPTO = ("REGLA PARA CRYPTO (validada con el diario de señales): si estructura_15m = true y el precio está a "
+               "menos de 2.5 ATR del VWAP, responde \"Entrada válida\" aunque haya solo 3 de 5 condiciones y no haya "
+               "noticia. Reserva \"Esperar\" para cuando falte la estructura de 15m o el precio esté estirado.\n")
 NEWS_MAX = 5            # titulares que se le pasan a la IA
 NEWS_SHOW = 3           # titulares que se muestran en la alerta
 NEWS_MAX_AGE_H = 48     # solo noticias recientes
@@ -201,10 +208,7 @@ class Sources:
             "el contexto social y los titulares recientes. Decide UNA opción:\n"
             "- \"Entrada válida\": volumen real + estructura confirmada, precio no muy estirado sobre el VWAP "
             "(< 2.5 ATR) y hay un catalizador creíble o hype en etapa temprana.\n"
-            "REGLA (validada con el diario de señales): si se cumplen a la vez hype temprano, estructura_15m = true "
-            "y al menos 4 de 5 condiciones (n >= 4), con el precio a menos de 2.5 ATR del VWAP, responde "
-            "\"Entrada válida\" aunque no haya noticia: no exijas catalizador en ese caso. Reserva \"Esperar\" "
-            "para cuando falte alguno de esos tres puntos o el precio esté estirado.\n"
+            + (RULE_STOCK if w["market"] == "stock" else RULE_CRYPTO) +
             "Ten en cuenta la confirmación multi-temporalidad del técnico: tendencia_1h, estructura_15m, "
             "espacio_R hasta la resistencia (máx. de ayer o de 24 h) y el estado del mercado (QQQ o BTC).\n"
             "- \"Esperar\": la idea es buena pero falta algo (precio estirado, sin catalizador claro, noticia dudosa "
