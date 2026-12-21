@@ -84,7 +84,7 @@ Avisos:
 | 🟦 Zona de compra a largo plazo | 4 de 5: descuento ≥25%, RSI diario ≤35 o bajo la media 200d, acumulación, premium 7d > 0, miedo (F&G ≤25) |
 | 🟥 Zona de venta a largo plazo (techo) | 3 de 5: euforia (F&G ≥75), precio ≥50% sobre la media 200d, RSI diario ≥70, distribución, premium 7d < 0 (al menos una de las dos últimas). Para vender por partes |
 
-**Filtro para altcoins:** si BTC tiene dinero saliendo con presión vendedora, las entradas en altcoins se bloquean ("🚫 BTC en contra" en `/stats`); si BTC tiene dinero entrando, la alerta lo indica.
+**Aviso de BTC para altcoins:** si BTC tiene dinero saliendo con presión vendedora, la alerta de la altcoin lo marca con ⚠️ (desde el 21-dic ya no se bloquea, porque el bloqueo frenaba ganadoras); si BTC tiene dinero entrando, la alerta lo indica con ✅. En `/stats`, "BTC sin presión" (con / sin) compara cómo les va a las señales en cada caso.
 
 **Acumulación a largo plazo (sin stops):** `/acumular 0.002 49000` o `/acumular $100` · `/vendilp 0.001 95000` · `/acumulado` (cantidad, precio promedio, ganancia).
 
