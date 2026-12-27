@@ -149,6 +149,7 @@ class Sources:
                 if sym in markets:  # símbolo repetido: se queda el de mayor capitalización
                     continue
                 markets[sym] = {
+                    "id": c.get("id"),
                     "name": c.get("name"),
                     "price": c.get("current_price") or 0,
                     "mcap": c.get("market_cap") or 0,

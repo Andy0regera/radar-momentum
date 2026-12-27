@@ -28,6 +28,8 @@ except Exception:          # matplotlib no instalado: sin gráficos
 
 import requests
 
+import rug
+
 log = logging.getLogger("radar.pos")
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
@@ -646,6 +648,9 @@ def update_watchlist(st, scored, now=None):
             continue
         w.update(seen=int(now), score=c["score"], stage=c["stage"], name=c.get("name") or w.get("name"),
                  ref=(c.get("m") or {}).get("price") or w.get("ref"))
+        m = c.get("m") or {}
+        if mk == "crypto" and m.get("id"):
+            w["cg"] = {"id": m["id"], "mcap": m.get("mcap"), "vol": m.get("vol")}   # para el Rug Gate
     # caducar y limitar
     for k, w in list(watch.items()):
         if now - w.get("seen", w["added"]) > WATCH_TTL[w["src"]] or k in held:
@@ -903,6 +908,24 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             blocked += 1
             journal_add(st, w, data, "Filtro: " + data["bloqueo"], False, now)   # se mide si el filtro acierta
             continue
+        if res and res[0] and w["market"] == "crypto" and w["sym"] != "BTC":
+            # Rug Gate (27-dic): seguridad del token en altcoins pequeñas; si falla, se bloquea y se mide
+            try:
+                rug_block, rug_txt = rug.check(w, st, now)
+            except Exception as e:
+                log.info("Rug Gate no disponible (%s)", type(e).__name__)
+                rug_block, rug_txt = None, None
+            if rug_block:
+                data = res[1]
+                data.pop("_levels", None)
+                data["bloqueo"] = "rug gate"
+                data["rug"] = rug_block
+                w["last_block"] = int(now)
+                blocked += 1
+                journal_add(st, w, data, "Filtro: rug gate", False, now)
+                continue
+            if rug_txt:
+                res = (res[0].replace("{SIZE}", rug_txt + "\n{SIZE}"), res[1])
         if res and w["market"] == "crypto" and w["sym"] != "BTC":
             bias = (st.get("flow") or {}).get("bias")
             if bias and now - bias["t"] < 3600:
@@ -1102,6 +1125,7 @@ def stats_text(st, market, days=None, weekly=False, now=None):
               ("🚫 Tendencia 1H bajista", [j for j in js if j.get("verdict") == "Filtro: tendencia 1H bajista"]),
               ("🚫 Resistencia cerca", [j for j in js if j.get("verdict") == "Filtro: resistencia muy cerca"]),
               ("🚫 Sin estructura 15m", [j for j in js if j.get("verdict") == "Filtro: sin estructura 15m"]),
+              ("🚫 Rug Gate", [j for j in js if j.get("verdict") == "Filtro: rug gate"]),
               ("🚫 BTC en contra (antes)", [j for j in js if j.get("verdict") == "Filtro: BTC en contra"]),
               ("Sin veredicto", [j for j in js if not j.get("verdict")])]
     g = [(name, *_wr(items)) for name, items in groups if items]
