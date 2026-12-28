@@ -1,0 +1,21 @@
+name: Prueba señal NY BTC (solo datos públicos)
+
+on:
+  push:
+    branches: [prueba-btc-ny]
+
+permissions:
+  contents: read
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Prueba histórica (no usa secretos ni toca el radar)
+        run: python -I pruebas/backtest_btc_ny.py 400
