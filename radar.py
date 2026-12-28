@@ -30,6 +30,7 @@ import os
 import subprocess
 import time
 import urllib.parse
+import zlib
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -339,7 +340,10 @@ def load_state():
     if f and os.path.exists(STATE_ENC):
         try:
             with open(STATE_ENC, "rb") as fh:
-                st = json.loads(f.decrypt(fh.read()))
+                raw = f.decrypt(fh.read())
+                if raw[:1] != b"{":          # 28-dic: el estado se guarda comprimido (más chico en el repo)
+                    raw = zlib.decompress(raw)
+                st = json.loads(raw)
         except Exception as e:
             log.error("No se pudo descifrar el estado (%s): empiezo de cero", type(e).__name__)
     if st is None:
@@ -363,7 +367,7 @@ def save_state(st):
     f = _fernet()
     if f:
         with open(STATE_ENC, "wb") as fh:
-            fh.write(f.encrypt(data.encode()))
+            fh.write(f.encrypt(zlib.compress(data.encode(), 9)))
         if os.path.exists(STATE_FILE):
             os.remove(STATE_FILE)   # el estado sin cifrar ya no se guarda en el repositorio
     else:
@@ -997,7 +1001,7 @@ def main():
 
 def git_commit():
     """Guarda el estado cifrado en el repositorio (GitHub Actions)."""
-    for path in (STATE_ENC, STATE_FILE):
+    for path in (STATE_ENC, STATE_FILE, pos.WEEKLY_DIR):
         subprocess.run(["git", "add", "-A", "--", path], capture_output=True)
     cmds = [["git", "commit", "-q", "-m", "estado del radar [skip ci]"],
             ["git", "pull", "-q", "--rebase", "origin", "main"],
