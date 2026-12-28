@@ -930,13 +930,20 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             bias = (st.get("flow") or {}).get("bias")
             if bias and now - bias["t"] < 3600:
                 res[1]["btc_flujo"] = bias["txt"]
-                # ajuste 21-dic: "BTC en contra" ya no bloquea, solo avisa. Bloqueaba ganadoras porque mira
-                # el flujo de 5 h y la tendencia lenta de 1H de BTC, mientras la señal es de velas de 5 min
-                # y el filtro "mercado" ya revisa la última hora de BTC. Se guarda para medirlo en /stats.
                 res[1]["condiciones"]["BTC sin presión"] = not bias["against"]
-                mark = " ✅" if bias["favor"] else " ⚠️ en contra (más riesgo)" if bias["against"] else ""
+                if bias["against"]:
+                    # 28-dic: vuelve el bloqueo. Con el aviso (21 al 27-dic) las altcoins con BTC en contra
+                    # ganaron 38 % frente a 50 % sin presión. Se sigue registrando para medirlo en /stats.
+                    data = res[1]
+                    data.pop("_levels", None)
+                    data["bloqueo"] = "BTC en contra"
+                    w["last_block"] = int(now)
+                    blocked += 1
+                    journal_add(st, w, data, "Filtro: BTC en contra", False, now)   # se mide si el filtro acierta
+                    continue
                 if res[0]:
-                    res = (res[0].replace("{SIZE}", f"₿ Flujo BTC: {bias['txt']}{mark}" + "\n{SIZE}"), res[1])
+                    res = (res[0].replace("{SIZE}", f"₿ Flujo BTC: {bias['txt']}" + (" ✅" if bias["favor"] else "")
+                                          + "\n{SIZE}"), res[1])
         if res:
             text, data = res
             levels = data.pop("_levels", [])
@@ -1126,7 +1133,7 @@ def stats_text(st, market, days=None, weekly=False, now=None):
               ("🚫 Resistencia cerca", [j for j in js if j.get("verdict") == "Filtro: resistencia muy cerca"]),
               ("🚫 Sin estructura 15m", [j for j in js if j.get("verdict") == "Filtro: sin estructura 15m"]),
               ("🚫 Rug Gate", [j for j in js if j.get("verdict") == "Filtro: rug gate"]),
-              ("🚫 BTC en contra (antes)", [j for j in js if j.get("verdict") == "Filtro: BTC en contra"]),
+              ("🚫 BTC en contra", [j for j in js if j.get("verdict") == "Filtro: BTC en contra"]),
               ("Sin veredicto", [j for j in js if not j.get("verdict")])]
     g = [(name, *_wr(items)) for name, items in groups if items]
     if g:
