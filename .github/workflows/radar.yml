@@ -46,6 +46,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ALERT_THRESHOLD: ${{ vars.ALERT_THRESHOLD || '65' }}
           MIN_MENTIONS: ${{ vars.MIN_MENTIONS || '15' }}
+          COSTO_PCT_ACCIONES: ${{ vars.COSTO_PCT_ACCIONES }}
+          COSTO_PCT_CRYPTO: ${{ vars.COSTO_PCT_CRYPTO }}
         run: python radar.py --loop ${{ inputs.minutos || '55' }} --commit
 
       - name: Encadenar el siguiente turno (no depende del reloj de GitHub)
