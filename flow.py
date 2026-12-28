@@ -51,6 +51,9 @@ LT_REARM_S = 3 * 86400
 # zona de VENTA a largo plazo (techo del mercado alcista): vender por partes
 LT_TOP_FEAR, LT_TOP_MAYER, LT_TOP_RSI = 75, 1.5, 70
 LT_TOP_MIN = 3         # de 5, y al menos una de: distribución / EE.UU. vendiendo
+# alerta de sentimiento extremo (Fear & Greed, 28-dic): para compras de largo plazo, no trading
+FNG_REARM_S = 3 * 86400    # si sale y vuelve a entrar antes de 3 días, no se repite
+FNG_REMIND_S = 3 * 86400   # recordatorio suave si sigue en la zona
 JOURNAL_MAX = 300
 DISCLAIMER = "<i>Señal automática, no es consejo financiero.</i>"
 
@@ -502,10 +505,58 @@ def check_flow(st, send, tz, ask=None, now=None):
         elif not top and fs.get("top_on"):
             fs["top_on"] = False
             fs["top_off_ts"] = int(now)
-    log.info("Flujo BTC: vela %s · compra %d/%d · venta %d/%d · avisos %d",
+    # 5) Sentimiento extremo (Fear & Greed): avisa al entrar en la zona y recuerda cada 3 días si sigue
+    sent += fng_alert(fs, s, tg, now)
+    fng = s.get("fng") or {}
+    log.info("Flujo BTC: vela %s · compra %d/%d · venta %d/%d · F&G %s · avisos %d",
              datetime.fromtimestamp(s["t"], tz).strftime("%H:%M"), s["score_l"], s["max_score"],
-             s["score_s"], s["max_score"], sent)
+             s["score_s"], s["max_score"], fng.get("value", "—"), sent)
     return sent
+
+
+def fng_zone(fng):
+    """'miedo' / 'euforia' con las categorías del propio índice (Extreme Fear / Extreme Greed), si no None."""
+    lab = (fng or {}).get("label")
+    return "miedo" if lab == "Extreme Fear" else "euforia" if lab == "Extreme Greed" else None
+
+
+def fng_text(zone, fng, s, days, n_lt=None):
+    prev = f" (ayer {fng['prev']})" if fng.get("prev") is not None and fng["prev"] != fng["value"] else ""
+    if zone == "miedo":
+        head = "😱 <b>BTC · MIEDO EXTREMO en el mercado</b>" + (f" (sigue, día {days})" if days else "")
+        idea = ["💡 Es para compras de <b>largo plazo</b>, no para trading.",
+                "Con mucho miedo en el mercado, muchos inversores de largo plazo compran de a poco.",
+                "Si compras, hazlo por partes y con lo que ya tenías pensado, no todo de una vez."]
+    else:
+        head = "🤑 <b>BTC · EUFORIA EXTREMA en el mercado</b>" + (f" (sigue, día {days})" if days else "")
+        idea = ["💡 Es una señal de <b>cuidado</b> para el largo plazo, no para trading.",
+                "Cuando todos están eufóricos, no conviene comprar de más.",
+                "Si acumulaste, puedes pensar en vender una parte (por ejemplo 10–25%), nunca todo de una vez."]
+    L = [head, f"Fear &amp; Greed: {fng['value']}/100{prev} · BTC {pfmt(s['price'])}", ""] + idea
+    if n_lt is not None:
+        L += ["", f"🟦 Puntos de zona de compra a largo plazo: {n_lt}/5 (con 4/5 llega la alerta de zona)"]
+    return "\n".join(L + ["", DISCLAIMER])
+
+
+def fng_alert(fs, s, tg, now):
+    fng = s.get("fng")
+    if not fng or fng.get("value") is None:
+        return 0
+    zone = fng_zone(fng)
+    st_ = fs.setdefault("fng_alert", {})
+    if zone != st_.get("zone"):
+        st_["zone"], st_["since"] = zone, int(now)
+        if zone and now - st_.get(f"sent_{zone}", 0) >= FNG_REARM_S:   # entra a la zona (sin repetir por rebotes)
+            st_[f"sent_{zone}"] = st_["last"] = int(now)
+            tg(fng_text(zone, fng, s, 0, lt_score(s["lt"], fng)[0] if zone == "miedo" and s.get("lt") else None))
+            return 1
+        return 0
+    if zone and now - st_.get("last", st_["since"]) >= FNG_REMIND_S:
+        st_["last"] = st_[f"sent_{zone}"] = int(now)
+        days = int((now - st_["since"]) // 86400) + 1
+        tg(fng_text(zone, fng, s, days, lt_score(s["lt"], fng)[0] if zone == "miedo" and s.get("lt") else None))
+        return 1
+    return 0
 
 
 def panel_command(st, tz, now=None):

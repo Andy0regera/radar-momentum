@@ -84,6 +84,8 @@ Avisos:
 | 🟦 Zona de compra a largo plazo | 4 de 5: descuento ≥25%, RSI diario ≤35 o bajo la media 200d, acumulación, premium 7d > 0, miedo (F&G ≤25) |
 | 🟥 Zona de venta a largo plazo (techo) | 3 de 5: euforia (F&G ≥75), precio ≥50% sobre la media 200d, RSI diario ≥70, distribución, premium 7d < 0 (al menos una de las dos últimas). Para vender por partes |
 
+**Sentimiento extremo (Fear & Greed):** cuando el índice entra en "miedo extremo" o "euforia extrema" (sus propias categorías), llega un aviso al grupo "alertas btc", pensado para compras o ventas de largo plazo, no para trading. Avisa una vez al entrar en la zona y recuerda cada 3 días si sigue ahí.
+
 **Filtro para altcoins:** si BTC tiene dinero saliendo con presión vendedora, las entradas en altcoins se bloquean ("🚫 BTC en contra" en `/stats`, que sigue midiendo cómo les habría ido); si BTC tiene dinero entrando, la alerta lo indica con ✅. Del 21 al 27-dic solo avisaba, y esas señales ganaron 38 % frente a 50 % sin presión, así que el 28-dic volvió el bloqueo.
 
 **Acumulación a largo plazo (sin stops):** `/acumular 0.002 49000` o `/acumular $100` · `/vendilp 0.001 95000` · `/acumulado` (cantidad, precio promedio, ganancia).
