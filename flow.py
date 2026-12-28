@@ -52,6 +52,10 @@ LT_REARM_S = 3 * 86400
 LT_TOP_FEAR, LT_TOP_MAYER, LT_TOP_RSI = 75, 1.5, 70
 LT_TOP_MIN = 3         # de 5, y al menos una de: distribución / EE.UU. vendiendo
 # alerta de sentimiento extremo (Fear & Greed, 28-dic): para compras de largo plazo, no trading
+# señal de PRUEBA (28-dic): ventana 3 AM-4 PM NY y stop bajo el swing de 1H; se mide aparte con el costo real
+TEST_SESSION = (3, 16)
+TEST_COST_PCT = 0.105      # spread de BTCUSD en E8 (captura del 28-dic), ida y vuelta
+TEST_MAX_RISK_ATR = 8.0
 FNG_REARM_S = 3 * 86400    # si sale y vuelve a entrar antes de 3 días, no se repite
 FNG_REMIND_S = 3 * 86400   # recordatorio suave si sigue en la zona
 JOURNAL_MAX = 300
@@ -211,7 +215,12 @@ def snapshot(fs, now, tz):
     sl = [flow > 0 and flow > flow_prev, (prem_sm or 0) > 0, oi_ok and oi_chg > 0, vol_ratio > 1 and last["c"] > last["o"]]
     ss = [flow < 0 and flow < flow_prev, (prem_sm or 0) < 0, oi_ok and oi_chg > 0, vol_ratio > 1 and last["c"] < last["o"]]
     max_score = 4 if oi_ok else 3
+    sw = h1c[-4:]
+    test = {"score_l": sl[0] + sl[1] + sl[3], "score_s": ss[0] + ss[1] + ss[3],
+            "stop_l": min(min(b["l"] for b in sw) - a * ATR_BUF, stop_l),
+            "stop_s": max(max(b["h"] for b in sw) + a * ATR_BUF, stop_s), "hour": None}
     hour = datetime.fromtimestamp(last["t"], tz).hour
+    test["hour"] = hour
     snap = {"t": last["t"], "price": last["c"], "open": last["o"], "e21": e21, "e50": e50, "e200": e200,
             "trend": "alcista" if up else "bajista" if dn else "lateral",
             "pullback_long": up and low3 <= e21, "rally_short": dn and high3 >= e21,
@@ -220,7 +229,7 @@ def snapshot(fs, now, tz):
             "htf": "alcista" if htf_up else "bajista" if htf_dn else "lateral", "htf_up": htf_up, "htf_dn": htf_dn,
             "in_session": SESSION[0] <= hour < SESSION[1], "atr": a,
             "stop_l": stop_l, "stop_s": stop_s, "score_l": sum(sl), "score_s": sum(ss),
-            "max_score": max_score, "req": min(MIN_SCORE, max_score)}
+            "max_score": max_score, "req": min(MIN_SCORE, max_score), "test": test}
     snap["lt"] = long_term(d1, now)
     snap["fng"] = fear_greed(fs, now)
     return snap, m15
@@ -406,6 +415,7 @@ def check_flow(st, send, tz, ask=None, now=None):
     s, m15 = res
     fs["bias"] = btc_bias(s)
     resolve_journal(st, m15, now)
+    resolve_journal(st, m15, now, key="flow_test_journal")
     if fs.get("last_bar") == s["t"]:
         return 0           # esta vela ya se evaluó
     fs["last_bar"] = s["t"]
@@ -505,6 +515,9 @@ def check_flow(st, send, tz, ask=None, now=None):
         elif not top and fs.get("top_on"):
             fs["top_on"] = False
             fs["top_off_ts"] = int(now)
+    # 6) Señal de PRUEBA: misma lógica NY sin OI (3/3 puntos), ventana 3 AM-4 PM y stop bajo el swing de 1H
+    sent += test_signal(st, fs, s, tg, now)
+
     # 5) Sentimiento extremo (Fear & Greed): avisa al entrar en la zona y recuerda cada 3 días si sigue
     sent += fng_alert(fs, s, tg, now)
     fng = s.get("fng") or {}
@@ -512,6 +525,37 @@ def check_flow(st, send, tz, ask=None, now=None):
              datetime.fromtimestamp(s["t"], tz).strftime("%H:%M"), s["score_l"], s["max_score"],
              s["score_s"], s["max_score"], fng.get("value", "—"), sent)
     return sent
+
+
+def test_signal(st, fs, s, tg, now):
+    t = s.get("test")
+    if not t or not (TEST_SESSION[0] <= t["hour"] < TEST_SESSION[1]) or now - fs.get("last_test", 0) < SIGNAL_COOLDOWN:
+        return 0
+    for side in ("long", "short"):
+        if side == "long":
+            ok = s["pullback_long"] and s["price"] > s["open"] and t["score_l"] >= 3 and s["htf_up"]
+            stop = t["stop_l"]; risk = s["price"] - stop
+        else:
+            ok = s["rally_short"] and s["price"] < s["open"] and t["score_s"] >= 3 and s["htf_dn"]
+            stop = t["stop_s"]; risk = stop - s["price"]
+        if not (ok and 0 < risk <= s["atr"] * TEST_MAX_RISK_ATR):
+            continue
+        fs["last_test"] = int(now)
+        tp = s["price"] + risk * RR if side == "long" else s["price"] - risk * RR
+        cost_r = TEST_COST_PCT / 100 * s["price"] / risk
+        head = "🧪 <b>Prueba BTC · " + ("COMPRA" if side == "long" else "VENTA") + "</b> (15m, 3 AM–4 PM, stop bajo el swing de 1H)"
+        L = [head, f"Entrada {pfmt(s['price'])} · 3/3 puntos de flujo (sin OI)", "",
+             f"🛡️ Stop {pfmt(stop)} ({risk / s['price'] * 100:.2f}%)",
+             f"🎯 Objetivo 3R {pfmt(tp)} · +1R {pfmt(s['price'] + (risk if side == 'long' else -risk))}",
+             f"💸 Spread E8 ≈{TEST_COST_PCT}% = {cost_r:.2f}R", "",
+             "⚠️ Señal de PRUEBA: solo para medir 2–3 semanas, no la operes en la cuenta de fondeo.", DISCLAIMER]
+        tg("\n".join(L))
+        j = st.setdefault("flow_test_journal", [])
+        j.append({"ts": int(now), "bar": s["t"], "side": side, "entry": s["price"], "stop": stop, "tp": tp,
+                  "cost_r": round(cost_r, 3), "res": None, "r": None})
+        st["flow_test_journal"] = j[-JOURNAL_MAX:]
+        return 1
+    return 0
 
 
 def fng_zone(fng):
@@ -580,9 +624,9 @@ def journal_add(st, s, side, stop, tp, v, now):
     st["flow_journal"] = j[-JOURNAL_MAX:]
 
 
-def resolve_journal(st, m15, now):
+def resolve_journal(st, m15, now, key="flow_journal"):
     """Stop o 3R, lo que llegue primero (si ambos en la misma vela: stop). Caduca a las 24 h."""
-    for j in st.get("flow_journal", []):
+    for j in st.get(key, []):
         if j["res"]:
             continue
         R = abs(j["entry"] - j["stop"]) or 1
@@ -608,7 +652,7 @@ def stats_lines(st, days=None, now=None):
     open_n = sum(1 for j in st.get("flow_journal", []) if not j.get("res"))
     if not js:
         return ["", "₿ <b>Flujo BTC (señales NY, objetivo 3R)</b>: aún sin resultados"
-                + (f" ({open_n} en seguimiento)." if open_n else ".")]
+                + (f" ({open_n} en seguimiento)." if open_n else ".")] + test_stats_lines(st, days, now)
 
     def row(name, items):
         w = sum(1 for j in items if j["res"] == "win")
@@ -625,6 +669,25 @@ def stats_lines(st, days=None, now=None):
         if items:
             rows.append(row(name, items))
     L = ["", "₿ <b>Flujo BTC (señales NY, objetivo 3R)</b>", "<pre>" + "\n".join(rows) + "</pre>"]
+    if open_n:
+        L.append(f"<i>{open_n} en seguimiento.</i>")
+    return L + test_stats_lines(st, days, now)
+
+
+def test_stats_lines(st, days=None, now=None):
+    now = now or time.time()
+    allj = st.get("flow_test_journal", [])
+    js = [j for j in allj if j.get("res") and (days is None or now - j["ts"] < days * 86400)]
+    open_n = sum(1 for j in allj if not j.get("res"))
+    if not js:
+        return (["", f"🧪 <b>Prueba BTC (3 AM–4 PM, stop swing 1H)</b>: aún sin resultados"
+                 + (f" ({open_n} en seguimiento)." if open_n else ".")] if allj else [])
+    w = sum(1 for j in js if j["res"] == "win"); l = sum(1 for j in js if j["res"] == "loss")
+    exp = sum(j["r"] or 0 for j in js) / len(js)
+    expc = sum((j["r"] or 0) - j.get("cost_r", 0) for j in js) / len(js)
+    L = ["", "🧪 <b>Prueba BTC (3 AM–4 PM, stop swing 1H)</b>",
+         f"<pre>{len(js)} señales · gana {w / (w + l) * 100:.0f}% · {exp:+.2f}R · con spread {expc:+.2f}R</pre>"
+         if w + l else f"<pre>{len(js)} señales · {exp:+.2f}R · con spread {expc:+.2f}R</pre>"]
     if open_n:
         L.append(f"<i>{open_n} en seguimiento.</i>")
     return L
