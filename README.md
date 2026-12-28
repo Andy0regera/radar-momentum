@@ -97,3 +97,8 @@ Las alertas de BTC (compra/venta NY, ballenas, zonas de largo plazo, y tus entra
 3. Si no llega, escribe `/alertasbtc` dentro del grupo.
 
 Solo tú (el dueño de `TELEGRAM_CHAT_ID`) puedes conectar el grupo. Si sacas al bot del grupo, las alertas de BTC vuelven solas al chat de siempre. Los resúmenes, las estadísticas y las altcoins siguen en el chat del bot. Dentro del grupo también puedes usar comandos como `/flujo`.
+
+## 📅 Resúmenes semanales en GitHub y medición con costos (28-dic)
+- Cada domingo a las 6 PM NY, además de Telegram, el resumen de cada mercado se guarda como texto en `resumenes/AAAA-MM-DD-acciones.txt` y `resumenes/AAAA-MM-DD-crypto.txt`. El repositorio es público: el archivo solo trae las estadísticas de las señales, nunca tus operaciones ni tu acumulación.
+- `/stats` y el resumen muestran dos filas nuevas: **Esperanza con costos** (resta comisión + spread de ida y vuelta: 0,10 % en acciones y 0,25 % en crypto) y **Salida a +2R, con costos** (cómo habría salido cada señal si se cerraba en +2R sin mover el stop). Se cambian sin tocar código con las variables `COSTO_PCT_ACCIONES` y `COSTO_PCT_CRYPTO`.
+- El diario guarda hasta 3,000 señales (antes 400) y el estado cifrado se guarda comprimido, así ocupa mucho menos en el repositorio.

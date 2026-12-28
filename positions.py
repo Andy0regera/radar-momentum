@@ -17,6 +17,7 @@ IMPORTANTE: el repositorio es público; aquí nunca se escribe en el log el tick
 """
 import logging
 import math
+import os
 import re
 import time
 from datetime import datetime
@@ -1013,7 +1014,11 @@ def handle_watch_command(st, market, cmd, args, now=None):
 
 
 # ============================ DIARIO DE SEÑALES Y ESTADÍSTICAS ============================
-JOURNAL_MAX = 400
+JOURNAL_MAX = 3000   # 28-dic: antes 400 (con bloqueadas incluidas se llenaba en pocas semanas)
+# Costo de ida y vuelta (comisión + spread) en % del precio, para medir como si fuera dinero real.
+COST_PCT = {"stock": float(os.getenv("COSTO_PCT_ACCIONES") or 0.10),
+            "crypto": float(os.getenv("COSTO_PCT_CRYPTO") or 0.25)}
+WEEKLY_DIR = os.getenv("RESUMENES_DIR", "resumenes")   # resumen semanal legible en GitHub
 COND_SHORT = {"Volumen": "Volumen", "Ruptura de estructura": "Ruptura", "Sobre VWAP": "VWAP",
               "Barrido + recuperación": "Barrido", "Hype temprano": "Hype temprano",
               "Estructura 15m": "Estructura 15m", "BTC sin presión": "BTC sin presión"}
@@ -1048,7 +1053,7 @@ def resolve_signal(j, bars, now, tz):
         if b["l"] <= j["stop"]:
             if res1 is None:
                 res1 = "loss"
-            j.update(res1=res1, hit2=hit2, mfe=round(mfe, 2), done=True, r_close=None)
+            j.update(res1=res1, hit2=hit2, mfe=round(mfe, 2), done=True, r_close=None, stopped=True)
             return
         if res1 is None and b["h"] >= j["entry"] + R:
             res1 = "win"
@@ -1058,6 +1063,7 @@ def resolve_signal(j, bars, now, tz):
     j.update(res1=res1, hit2=hit2, mfe=round(mfe, 2))
     if now >= exp:
         last = after[-1]["c"] if after else j["entry"]
+        j["r_last"] = round((last - j["entry"]) / R, 2)   # cierre al vencer (para medir la salida a +2R)
         if j["res1"] is None:
             j["res1"] = "flat"
             j["r_close"] = round((last - j["entry"]) / R, 2)
@@ -1083,7 +1089,44 @@ def check_journal(st, send, tz, now=None, get_bars_fn=get_bars):
         st["last_weekly"] = tag
         for mk in ("stock", "crypto"):
             send[mk](stats_text(st, mk, days=7, weekly=True))
+            try:
+                save_weekly_file(st, mk, local, now)
+            except Exception as e:
+                log.info("no se pudo guardar el resumen en archivo (%s)", type(e).__name__)
     log.info("Diario: %d señales abiertas revisadas", len(pending))
+
+
+def save_weekly_file(st, market, local, now):
+    """Guarda el resumen semanal en texto plano (resumenes/AAAA-MM-DD-acciones.txt) para leerlo en GitHub.
+    El repositorio es público: no incluye tus operaciones ni tu acumulación, solo las estadísticas de señales."""
+    import html as _h
+    text = stats_text(st, market, days=7, weekly=True, now=now, public=True)
+    text = _h.unescape(re.sub(r"<[^>]+>", "", text))
+    os.makedirs(WEEKLY_DIR, exist_ok=True)
+    name = f"{local.strftime('%Y-%m-%d')}-{'acciones' if market == 'stock' else 'crypto'}.txt"
+    with open(os.path.join(WEEKLY_DIR, name), "w", encoding="utf-8") as fh:
+        fh.write(text.strip() + "\n")
+
+
+def _cost_r(j):
+    """Costo de ida y vuelta medido en R (comisión + spread sobre la distancia al stop)."""
+    R = j.get("R") or j["entry"] * 0.01
+    return COST_PCT.get(j["market"], 0) / 100 * j["entry"] / R if R > 0 else 0.0
+
+
+def _exit2_r(j):
+    """Resultado si se hubiera salido en +2R (sin mover el stop), o al vencer."""
+    if j.get("hit2"):
+        return 2.0
+    if j["res1"] == "loss" or j.get("stopped"):
+        return -1.0
+    if j["res1"] == "flat":
+        return j.get("r_close") or 0.0
+    if "r_last" in j:
+        return j["r_last"]
+    if "r_close" in j:          # señales viejas: llegó a +1R y después tocó el stop
+        return -1.0
+    return 0.0                  # señales viejas que vencieron sin dato de cierre
 
 
 def _wr(items):
@@ -1099,7 +1142,7 @@ def _exp_r(items):
     return tot / len(items)
 
 
-def stats_text(st, market, days=None, weekly=False, now=None):
+def stats_text(st, market, days=None, weekly=False, now=None, public=False):
     now = now or time.time()
     js = [j for j in st.get("journal", []) if j["market"] == market and j.get("res1")
           and (days is None or now - j["ts"] < days * 86400)]
@@ -1123,6 +1166,13 @@ def stats_text(st, market, days=None, weekly=False, now=None):
             ("Ganan (+1R antes del stop)", f"{wr}"),
             ("Llegan a +2R", f"{sum(j['hit2'] for j in sent) / len(sent) * 100:.0f}%" if sent else "—"),
             ("Esperanza por señal", f"{_exp_r(sent):+.2f}R" if sent else "—")]
+    if sent:
+        cost = sum(_cost_r(j) for j in sent) / len(sent)
+        rows.append(("Esperanza con costos", f"{_exp_r(sent) - cost:+.2f}R"))
+        fin = [j for j in sent if j.get("done")]
+        if fin:
+            ex2 = sum(_exit2_r(j) - _cost_r(j) for j in fin) / len(fin)
+            rows.append(("Salida a +2R, con costos", f"{ex2:+.2f}R"))
     L = [title, "", "<pre>" + "\n".join(f"{a:<27}{b:>7}" for a, b in rows) + "</pre>"]
 
     groups = [("✅ Entrada válida", [j for j in js if j.get("verdict") == "Entrada válida"]),
@@ -1160,7 +1210,7 @@ def stats_text(st, market, days=None, weekly=False, now=None):
         L += ["₿ <b>BTC aparte vs altcoins</b>", "<pre>" + "\n".join(rows2) + "</pre>"]
     closed = [c for c in st.get("closed", []) if c.get("market") == market
               and (days is None or now - c["ts"] < days * 86400)]
-    if closed:
+    if closed and not public:
         wins = sum(1 for c in closed if c["r"] > 0)
         L.append(f"\n💼 <b>Tus operaciones</b>: {len(closed)} · ganadoras {wins / len(closed) * 100:.0f}% · "
                  f"total {sum(c['r'] for c in closed):+.1f}R")
