@@ -90,12 +90,14 @@ def build(m15, h1, prem_h):
         sl = [flow > 0 and flow > flow_prev, prem is not None and prem > 0, vr > 1 and b["c"] > b["o"]]
         ss = [flow < 0 and flow < flow_prev, prem is not None and prem < 0, vr > 1 and b["c"] < b["o"]]
         hour = datetime.fromtimestamp(b["t"], NY).hour
+        sw_l = min(h1[k]["l"] for k in range(j - 3, j + 1)); sw_h = max(h1[k]["h"] for k in range(j - 3, j + 1))
         rows.append({"i": i, "t": b["t"], "price": b["c"], "open": b["o"], "e21": e21[i], "up": up, "dn": dn,
                      "pb_long": up and low3 <= e21[i], "rally_short": dn and high3 >= e21[i],
                      "htf_up": htf_up, "htf_dn": htf_dn, "score_l": sum(sl), "score_s": sum(ss), "has_prem": prem is not None,
                      "hour": hour, "atr": atr[i],
                      "stop_l": min(x["l"] for x in m15[i - 4:i + 1]) - atr[i] * 0.3,
-                     "stop_s": max(x["h"] for x in m15[i - 4:i + 1]) + atr[i] * 0.3})
+                     "stop_s": max(x["h"] for x in m15[i - 4:i + 1]) + atr[i] * 0.3,
+                     "sw_l": sw_l - atr[i] * 0.3, "sw_h": sw_h + atr[i] * 0.3})
     return rows
 
 
@@ -124,7 +126,7 @@ def resolve(m15, i, side, entry, stop, rr=3.0):
     return ("flat", r, hit1)
 
 
-def run(m15, rows, name, need, session, pullback=True):
+def run(m15, rows, name, need, session, pullback=True, stop_mode="base", costs=(0.25,)):
     trades, last = [], -1e18
     for s in rows:
         if not s["has_prem"]:
@@ -135,33 +137,37 @@ def run(m15, rows, name, need, session, pullback=True):
             if side == "long":
                 setup = s["pb_long"] if pullback else s["up"]
                 ok = setup and s["price"] > s["open"] and s["score_l"] >= need and s["htf_up"]
-                stop = s["stop_l"]; risk = s["price"] - stop
+                stop = {"base": s["stop_l"], "swing": min(s["sw_l"], s["stop_l"])}.get(stop_mode) \
+                    or s["price"] - float(stop_mode) * s["atr"]
+                risk = s["price"] - stop
             else:
                 setup = s["rally_short"] if pullback else s["dn"]
                 ok = setup and s["price"] < s["open"] and s["score_s"] >= need and s["htf_dn"]
-                stop = s["stop_s"]; risk = stop - s["price"]
-            if not (ok and 0 < risk <= s["atr"] * 3.0):
+                stop = {"base": s["stop_s"], "swing": max(s["sw_h"], s["stop_s"])}.get(stop_mode) \
+                    or s["price"] + float(stop_mode) * s["atr"]
+                risk = stop - s["price"]
+            if not (ok and 0 < risk <= s["atr"] * (3.0 if stop_mode == "base" else 8.0)):
                 continue
             if s["t"] - last < 150 * 60:
                 continue
             last = s["t"]
             res, r, hit1 = resolve(m15, s["i"], side, s["price"], stop)
-            cost = COST_PCT / 100 * s["price"] / risk
-            trades.append({"t": s["t"], "side": side, "res": res, "r": r, "hit1": hit1, "cost": cost})
+            trades.append({"t": s["t"], "side": side, "res": res, "r": r, "hit1": hit1,
+                           "riskpct": risk / s["price"] * 100})
     n = len(trades)
     weeks = (rows[-1]["t"] - next(s["t"] for s in rows if s["has_prem"])) / (7 * 86400)
     if not n:
         print(f"{name:<44} 0 señales"); return
     w = sum(t["res"] == "win" for t in trades); l = sum(t["res"] == "loss" for t in trades)
     exp = sum(t["r"] for t in trades) / n
-    expc = sum(t["r"] - t["cost"] for t in trades) / n
     h1 = sum(t["hit1"] for t in trades) / n * 100
     streak = cur = 0
     for t in trades:
         cur = cur + 1 if t["r"] < 0 else 0; streak = max(streak, cur)
-    lo = sum(t["side"] == "long" for t in trades)
-    print(f"{name:<44} {n:>4} señ ({n / weeks:.1f}/sem, {lo} compras) · llega +1R {h1:.0f}% · gana 3R {w}/{w + l} · "
-          f"esperanza {exp:+.2f}R · con costo 0.25% {expc:+.2f}R · costo medio {sum(t['cost'] for t in trades) / n:.2f}R · peor racha {streak}")
+    rp = sorted(t["riskpct"] for t in trades)[n // 2]
+    cs = " · ".join(f"costo {c:.2f}% {sum(t['r'] - c / t['riskpct'] for t in trades) / n:+.2f}R" for c in costs)
+    print(f"{name:<40} {n:>4} señ ({n / weeks:.1f}/sem) · stop medio {rp:.2f}% · +1R {h1:.0f}% · gana 3R {w}/{w + l} · "
+          f"sin costo {exp:+.2f}R · {cs} · peor racha {streak}")
 
 
 def main():
@@ -175,12 +181,13 @@ def main():
     pr = [s for s in rows if s["has_prem"]]
     print(f"Periodo con premium: {datetime.fromtimestamp(pr[0]['t'], NY):%Y-%m-%d} a {datetime.fromtimestamp(pr[-1]['t'], NY):%Y-%m-%d}")
     print("Puntos de flujo sin OI: máximo 3 (el radar en vivo usa 4 con OI).")
-    run(m15, rows, "A) Actual: 3/3 puntos, rebote, 7-11 NY", 3, (7, 11))
-    run(m15, rows, "B) 2/3 puntos", 2, (7, 11))
-    run(m15, rows, "C) Sin exigir rebote a EMA21", 3, (7, 11), pullback=False)
-    run(m15, rows, "D) Ventana ampliada 3 AM-4 PM NY", 3, (3, 16))
-    run(m15, rows, "E) 2/3 puntos + ventana 3 AM-4 PM", 2, (3, 16))
-    run(m15, rows, "F) Todo el día (24 h), 3/3", 3, (0, 24))
+    C = (0.05, 0.10, 0.25)
+    run(m15, rows, "A) Actual 7-11 NY, stop actual", 3, (7, 11), costs=C)
+    run(m15, rows, "D) 3 AM-4 PM, stop actual", 3, (3, 16), costs=C)
+    run(m15, rows, "G) 3 AM-4 PM, stop 2 ATR", 3, (3, 16), stop_mode="2", costs=C)
+    run(m15, rows, "H) 3 AM-4 PM, stop 3 ATR", 3, (3, 16), stop_mode="3", costs=C)
+    run(m15, rows, "I) 3 AM-4 PM, stop bajo el swing de 1H", 3, (3, 16), stop_mode="swing", costs=C)
+    run(m15, rows, "J) 7-11 NY, stop 3 ATR", 3, (7, 11), stop_mode="3", costs=C)
 
 
 if __name__ == "__main__":
