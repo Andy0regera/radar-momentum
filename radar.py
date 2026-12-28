@@ -85,9 +85,10 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
 RULE_STOCK = ("REGLA PARA ACCIONES (validada con el diario de señales): responde \"Entrada válida\" solo si hay "
               "al menos 4 de 5 condiciones (n >= 4), estructura_15m = true y el precio a menos de 2.5 ATR del VWAP; "
               "no exijas noticia ni hype temprano. Con n = 3 responde \"Esperar\" e indica qué condición falta.\n")
-RULE_CRYPTO = ("REGLA PARA CRYPTO (validada con el diario de señales): si estructura_15m = true y el precio está a "
-               "menos de 2.5 ATR del VWAP, responde \"Entrada válida\" aunque haya solo 3 de 5 condiciones y no haya "
-               "noticia. Reserva \"Esperar\" para cuando falte la estructura de 15m o el precio esté estirado.\n")
+# 27-dic: se volvió a la regla del 14-dic (la del 21-dic dio 39% en "Entrada válida" vs 53% en "Esperar")
+RULE_CRYPTO = ("REGLA PARA CRYPTO: responde \"Entrada válida\" solo si se cumplen a la vez hype temprano, "
+               "estructura_15m = true y al menos 4 de 5 condiciones (n >= 4), con el precio a menos de 2.5 ATR del "
+               "VWAP; en ese caso no exijas noticia. Si falta cualquiera de esos puntos responde \"Esperar\".\n")
 NEWS_MAX = 5            # titulares que se le pasan a la IA
 NEWS_SHOW = 3           # titulares que se muestran en la alerta
 NEWS_MAX_AGE_H = 48     # solo noticias recientes
