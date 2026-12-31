@@ -31,6 +31,11 @@ import requests
 
 import rug
 
+try:
+    import etiquetas   # 31-dic: etiquetas solo de medición (no cambian alertas ni reglas)
+except Exception:
+    etiquetas = None
+
 log = logging.getLogger("radar.pos")
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
@@ -649,6 +654,8 @@ def update_watchlist(st, scored, now=None):
             continue
         w.update(seen=int(now), score=c["score"], stage=c["stage"], name=c.get("name") or w.get("name"),
                  ref=(c.get("m") or {}).get("price") or w.get("ref"))
+        if (c.get("ai") or {}).get("causa"):
+            w["causa"] = c["ai"]["causa"]   # solo para medir en /stats (31-dic)
         m = c.get("m") or {}
         if mk == "crypto" and m.get("id"):
             w["cg"] = {"id": m["id"], "mcap": m.get("mcap"), "vol": m.get("vol")}   # para el Rug Gate
@@ -907,7 +914,7 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             data.pop("_levels", None)
             w["last_block"] = int(now)
             blocked += 1
-            journal_add(st, w, data, "Filtro: " + data["bloqueo"], False, now)   # se mide si el filtro acierta
+            journal_add(st, w, data, "Filtro: " + data["bloqueo"], False, now, tz=tz)   # se mide si el filtro acierta
             continue
         if res and res[0] and w["market"] == "crypto" and w["sym"] != "BTC":
             # Rug Gate (27-dic): seguridad del token en altcoins pequeñas; si falla, se bloquea y se mide
@@ -923,7 +930,7 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                 data["rug"] = rug_block
                 w["last_block"] = int(now)
                 blocked += 1
-                journal_add(st, w, data, "Filtro: rug gate", False, now)
+                journal_add(st, w, data, "Filtro: rug gate", False, now, tz=tz)
                 continue
             if rug_txt:
                 res = (res[0].replace("{SIZE}", rug_txt + "\n{SIZE}"), res[1])
@@ -940,7 +947,7 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                     data["bloqueo"] = "BTC en contra"
                     w["last_block"] = int(now)
                     blocked += 1
-                    journal_add(st, w, data, "Filtro: BTC en contra", False, now)   # se mide si el filtro acierta
+                    journal_add(st, w, data, "Filtro: BTC en contra", False, now, tz=tz)   # se mide si el filtro acierta
                     continue
                 if res[0]:
                     res = (res[0].replace("{SIZE}", f"₿ Flujo BTC: {bias['txt']}" + (" ✅" if bias["favor"] else "")
@@ -950,7 +957,7 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
             levels = data.pop("_levels", [])
             text = text.replace("{SIZE}", size_line(st, w["market"], data["precio"], data["stop"]))
             w["last_entry"] = int(now)
-            v = None
+            v, news = None, None
             if judge:
                 try:
                     v, news = judge(w, data)
@@ -963,11 +970,12 @@ def check_entries(st, send, tz, now=None, get_bars_fn=get_bars, judge=None):
                          "plan": (v.get("plan") or "") + " (Candado: en acciones se necesitan 4/5 condiciones.)"}
                 if v and v["veredicto"] == "Tarde":
                     late += 1
-                    journal_add(st, w, data, "Tarde", False, now)   # se registra para medir el filtro
+                    journal_add(st, w, data, "Tarde", False, now, news=news, tz=tz)   # se registra para medir el filtro
                     continue   # Claude considera que ya llegó tarde: no molestar
                 if v:
                     text = add_verdict(text, v, news)
-            journal_add(st, w, data, v["veredicto"] if v else None, True, now)
+            journal_add(st, w, data, v["veredicto"] if v else None, True, now,
+                        news=news if judge else None, tz=tz)
             out = btc_route(send, w)
             mid = out(text)
             send_chart(out, bars, tz, f"${w['sym']} · zona de entrada (5m)", levels, reply_to=mid)
@@ -1024,13 +1032,21 @@ COND_SHORT = {"Volumen": "Volumen", "Ruptura de estructura": "Ruptura", "Sobre V
               "Estructura 15m": "Estructura 15m", "BTC sin presión": "BTC sin presión"}
 
 
-def journal_add(st, w, data, verdict, sent, now):
+def journal_add(st, w, data, verdict, sent, now, news=None, tz=None):
     j = st.setdefault("journal", [])
+    etq = {}
+    if etiquetas:
+        try:
+            from zoneinfo import ZoneInfo
+            etq = etiquetas.tags(w, tz or ZoneInfo("America/New_York"), now, news)
+        except Exception as e:
+            log.info("etiquetas no disponibles (%s)", type(e).__name__)
     j.append({"sym": w["sym"], "market": w["market"], "ts": int(now), "entry": data["precio"],
               "stop": data["stop"], "R": data["precio"] - data["stop"], "n": data["n"],
               "cond": data.get("condiciones", {}), "rvol": data.get("rvol"),
               "ext": data.get("atr_sobre_vwap"), "stage": w.get("stage"), "score": w.get("score"),
-              "verdict": verdict, "sent": sent, "res1": None, "hit2": False, "mfe": 0.0, "done": False})
+              "verdict": verdict, "sent": sent, "res1": None, "hit2": False, "mfe": 0.0, "done": False,
+              **({"etq": etq} if etq else {})})
     st["journal"] = j[-JOURNAL_MAX:]
 
 
@@ -1208,6 +1224,17 @@ def stats_text(st, market, days=None, weekly=False, now=None, public=False):
         split = [("₿ BTC", [j for j in sent if j["sym"] == "BTC"]), ("Altcoins", [j for j in sent if j["sym"] != "BTC"])]
         rows2 = [f"{n:<10}{len(x):>3} señ · {_wr(x)[0]:>5} · {_exp_r(x):+.2f}R" for n, x in split if x]
         L += ["₿ <b>BTC aparte vs altcoins</b>", "<pre>" + "\n".join(rows2) + "</pre>"]
+    if etiquetas:
+        try:
+            eg = etiquetas.groups(js, market)
+        except Exception as e:
+            log.info("grupos de etiquetas no disponibles (%s)", type(e).__name__)
+            eg = []
+        if eg:
+            L.append("🏷️ <b>Etiquetas</b> (solo medición, todas las señales con resultado)")
+            for t, rows3 in eg:
+                L.append(f"<pre>{t}\n" + "\n".join(f"{n:<20}{len(x):>3} señ · {_wr(x)[0]:>5} · {_exp_r(x):+.2f}R"
+                                                   for n, x in rows3) + "</pre>")
     closed = [c for c in st.get("closed", []) if c.get("market") == market
               and (days is None or now - c["ts"] < days * 86400)]
     if closed and not public:
