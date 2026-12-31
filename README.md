@@ -104,3 +104,14 @@ Solo tú (el dueño de `TELEGRAM_CHAT_ID`) puedes conectar el grupo. Si sacas al
 - Cada domingo a las 6 PM NY, además de Telegram, el resumen de cada mercado se guarda como texto en `resumenes/AAAA-MM-DD-acciones.txt` y `resumenes/AAAA-MM-DD-crypto.txt`. El repositorio es público: el archivo solo trae las estadísticas de las señales, nunca tus operaciones ni tu acumulación.
 - `/stats` y el resumen muestran dos filas nuevas: **Esperanza con costos** (resta comisión + spread de ida y vuelta: 0,10 % en acciones y 0,25 % en crypto) y **Salida a +2R, con costos** (cómo habría salido cada señal si se cerraba en +2R sin mover el stop). Se cambian sin tocar código con las variables `COSTO_PCT_ACCIONES` y `COSTO_PCT_CRYPTO`.
 - El diario guarda hasta 3,000 señales (antes 400) y el estado cifrado se guarda comprimido, así ocupa mucho menos en el repositorio.
+
+## 🏷️ Etiquetas de medición (31-dic)
+Cada señal del diario guarda además cuatro etiquetas, **solo para medir**. No cambian alertas, filtros, veredictos ni reglas:
+| Etiqueta | Mercado | De dónde sale |
+|---|---|---|
+| Con / sin noticia y causa según Claude | ambos | titulares de Google News de las últimas 48 h que ya se buscaban para el veredicto |
+| Balances ayer, hoy o mañana | acciones | fechas de resultados de yfinance |
+| Short interest (≥ 15 % del float o menos) y días para cubrir | acciones | yfinance (dato quincenal de la bolsa) |
+| Funding alto / normal / negativo y open interest | crypto | Hyperliquid (gratis, sin clave). Alto = 2 veces o más el funding base |
+
+`/stats` y el resumen del domingo muestran el bloque **🏷️ Etiquetas** con señales, % que llegan a +1R y esperanza de cada grupo. Las señales anteriores al 31-dic no tienen etiquetas. Si una fuente falla, la etiqueta queda vacía y el radar sigue igual.
